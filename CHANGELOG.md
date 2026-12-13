@@ -4,6 +4,9 @@
 
 ### Fixed
 
+- [patch] `stiffness_action` uses the absolute simplex measure so reversing
+  node order preserves the force at each physical node. `SimplexMesh` still
+  rejects inverted cells.
 - [patch] Symmetric projection preserves the diagonal and computes each
   off-diagonal midpoint once. Finite inputs retain finite means even
   when their sum overflows in the selected precision.

@@ -48,9 +48,8 @@ fn a_repeated_node_within_a_cell_is_rejected() {
 
 #[test]
 fn an_inverted_cell_is_rejected() {
-    // A negative measure negates that cell's stiffness, so a mixed-winding
-    // mesh assembles an indefinite operator. Rejecting it here is why the
-    // operator handed to conjugate gradients is positive definite.
+    // The standalone stiffness action accepts either winding, but mesh
+    // assembly relies on positive measures when integrating body forces.
     let nodes = [[0.0_f64, 0.0], [1.0, 0.0], [0.0, 1.0]];
     let cells = [[0, 2, 1]];
     assert_eq!(

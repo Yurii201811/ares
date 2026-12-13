@@ -209,6 +209,32 @@ fn stiffness_column<const D: usize, const N: usize>(
     forces
 }
 
+fn assert_winding_preserves_forces<const D: usize, const N: usize>(mut nodes: [[f64; D]; N]) {
+    // Displace the node at (1, 0, ...) along x. Its x force is u . K u
+    // because that displacement is the only nonzero entry and equals one.
+    let forward = stiffness_column(&nodes, 1.0, 0.25, 1, 0);
+    assert!(forward[1][0] > 0.0);
+
+    // Swap the two axis nodes, move the displacement with its node, then
+    // put the forces back in the original order. The unit simplices have
+    // permutation matrices for Jacobians, so the gradients are exact and
+    // both windings multiply by the same rounded area or volume.
+    nodes.swap(1, 2);
+    let mut reversed = stiffness_column(&nodes, 1.0, 0.25, 2, 0);
+    reversed.swap(1, 2);
+    assert_eq!(reversed, forward);
+}
+
+#[test]
+fn reversing_triangle_winding_preserves_nodal_forces() {
+    assert_winding_preserves_forces(unit_triangle());
+}
+
+#[test]
+fn reversing_tetrahedron_winding_preserves_nodal_forces() {
+    assert_winding_preserves_forces(unit_tetrahedron());
+}
+
 fn assert_column(actual: &[[f64; 2]; 3], expected: &[[f64; 2]; 3], label: &str) {
     for (node, (got, want)) in actual.iter().zip(expected.iter()).enumerate() {
         for component in 0..2 {

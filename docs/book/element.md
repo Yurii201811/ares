@@ -70,16 +70,14 @@ assert_eq!(forward.signed_measure(), 0.5);
 assert_eq!(reversed.signed_measure(), -0.5);
 ```
 
-`signed_measure` returns a negative value for a cell whose nodes are wound the
-wrong way, rather than taking an absolute value. A negative measure is not a
-small cell, it is an **inverted** one, and inversion negates that cell's
-stiffness contribution. A mesh with mixed winding assembles an operator that
-stores negative energy under deformation — indefinite, and conjugate gradients
-has no reason to converge on it.
+Swapping two nodes changes the sign of `signed_measure`. The two triangles
+above still cover the same area. When integrating stiffness over a single
+element, `stiffness_action` uses the absolute measure. If we swap the nodal
+displacements along with the nodes, each physical node keeps the same force.
 
-[Chapter 6](assembly.md) rejects such a mesh at construction for that reason.
-Silently taking the absolute value would hide an inverted mesh and produce a
-plausible wrong answer.
+The mesh constructor in [chapter 6](assembly.md) still checks the sign and
+rejects inverted cells. That lets assembly use the signed measure directly
+as a volume, for example when integrating body forces.
 
 ## The stiffness action
 

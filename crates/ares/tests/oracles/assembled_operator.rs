@@ -42,8 +42,7 @@ fn the_assembled_operator_is_symmetric() {
 #[test]
 fn the_assembled_operator_is_positive_on_non_rigid_modes() {
     // u . K u > 0 away from the rigid-body null space. Conjugate gradients
-    // requires positive definiteness on the constrained subspace, and a single
-    // inverted cell would break it.
+    // requires positive definiteness on the constrained subspace.
     let (nodes, cells, _) = square_patch();
     let mesh = SimplexMesh::try_new(&nodes, &cells).expect("valid patch");
     let m = moduli::<f64>(200e9, 0.3);

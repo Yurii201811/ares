@@ -21,23 +21,20 @@ use crate::element::Simplex;
 ///
 /// # Validation, and what it buys
 ///
-/// [`SimplexMesh::try_new`] rejects every cell that assembly could not
-/// integrate: an out-of-range node index, a cell with no measure, a cell wound
-/// the wrong way, and a cell whose coordinates are not finite. It establishes
-/// those by running the same [`Simplex::shape_gradients`] call assembly will
-/// run, so the invariant is not merely implied — it is the recorded outcome of
-/// the identical computation on the identical data.
+/// [`SimplexMesh::try_new`] checks node indices and requires a finite,
+/// positive signed measure for each cell. It also runs the same
+/// [`Simplex::shape_gradients`] call assembly will run, so the gradients are
+/// known to exist for the exact coordinates assembly will use.
 ///
 /// That is what makes
 /// [`internal_forces`](SimplexMesh::internal_forces) fail only on a misshaped
 /// field, which in turn is what lets the Athena operator report the errors its
 /// backend defines rather than needing one of its own.
 ///
-/// Inversion is rejected because it is a correctness failure, not a
-/// convention. A negative measure negates that cell's stiffness contribution,
-/// so a mesh with mixed winding assembles an indefinite operator — one that
-/// stores negative energy under deformation, and on which conjugate gradients
-/// has no reason to converge.
+/// Positive winding lets assembly use the signed measure directly as a
+/// volume. For example, a negative measure would reverse the loads from
+/// [`add_body_force`](SimplexMesh::add_body_force) even though the element
+/// stiffness action accepts either winding.
 ///
 /// # Dimension
 ///
@@ -188,8 +185,7 @@ pub enum InvalidMesh {
         /// Offending cell.
         cell: usize,
     },
-    /// A cell is wound the wrong way, so its stiffness enters with the wrong
-    /// sign and the assembled operator is indefinite.
+    /// A cell is wound the wrong way and has negative signed measure.
     InvertedCell {
         /// Offending cell.
         cell: usize,
