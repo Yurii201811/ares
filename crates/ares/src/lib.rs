@@ -13,12 +13,17 @@ pub mod constitutive;
 pub mod element;
 /// Deformation measures derived from a displacement field.
 pub mod kinematics;
+/// Simplex measures indexed by spatial dimension.
+pub mod measure;
 
 pub use assembly::{InvalidMesh, MisshapedField, SimplexMesh};
 pub use boundary::{
-    DirichletConditions, InvalidBoundary, InvalidConditions, MisshapedLoad, PrescribedDisplacement,
-    TractionBoundary, TractionFacet,
+    Component, DirichletConditions, FieldZero, InvalidBoundary, InvalidConditions, MisshapedLoad,
+    NodeIndex, PrescribedDisplacement, TractionBoundary, TractionFacet,
 };
-pub use constitutive::{CauchyStress, PressureSquared, isotropic_hooke};
+pub use constitutive::{CauchyStress, PressureSquared, StressSquared, isotropic_hooke};
 pub use element::{DegenerateElement, Simplex, stiffness_action};
 pub use kinematics::{AsymmetricInput, SmallStrain, SymmetricTensor};
+pub use measure::{
+    BodyForce, CellContent, Dim, FacetContent, ForcePerArea, ForcePerLength, ForcePerVolume,
+};

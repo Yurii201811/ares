@@ -53,12 +53,17 @@ precisely when the body's shape or volume has changed. In the crate:
 
 ```rust
 # extern crate ares;
+# extern crate aequitas;
+use aequitas::systems::si::quantities::Dimensionless;
 use ares::SmallStrain;
 
 // A pure stretch along x: every point moves proportionally to its own x.
-let gradient = [[1.0e-3, 0.0], [0.0, 0.0]];
+let gradient = [
+    [Dimensionless::from_base(1.0e-3), Dimensionless::from_base(0.0)],
+    [Dimensionless::from_base(0.0), Dimensionless::from_base(0.0)],
+];
 let strain = SmallStrain::<f64, 2>::from_displacement_gradient(&gradient);
-assert_eq!(strain.volumetric(), 1.0e-3);
+assert_eq!(strain.volumetric().into_base(), 1.0e-3);
 ```
 
 The word **small** is load-bearing. This measure is exact only in the limit of
@@ -82,12 +87,17 @@ volumetric one, which is why the split is not merely algebraic.
 
 ```rust
 # extern crate ares;
+# extern crate aequitas;
+use aequitas::systems::si::quantities::Dimensionless;
 use ares::SmallStrain;
 
 // Pure shear: no volume change, all shape change.
-let gradient = [[0.0, 2.0e-3], [2.0e-3, 0.0]];
+let gradient = [
+    [Dimensionless::from_base(0.0), Dimensionless::from_base(2.0e-3)],
+    [Dimensionless::from_base(2.0e-3), Dimensionless::from_base(0.0)],
+];
 let strain = SmallStrain::<f64, 2>::from_displacement_gradient(&gradient);
-assert_eq!(strain.volumetric(), 0.0);
+assert_eq!(strain.volumetric().into_base(), 0.0);
 ```
 
 ## A note on shear that has cost people real money

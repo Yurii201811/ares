@@ -17,7 +17,12 @@
 //! unit triangle, and does not in general.
 
 use super::support::{moduli, unit_tetrahedron, unit_triangle};
+use aequitas::systems::si::quantities::{Force, Length};
 use ares::{DegenerateElement, Simplex, stiffness_action};
+
+fn metres<const D: usize>(point: [f64; D]) -> [Length<f64>; D] {
+    point.map(Length::from_base)
+}
 
 // ---------------------------------------------------------------------------
 // Geometry
@@ -27,20 +32,20 @@ use ares::{DegenerateElement, Simplex, stiffness_action};
 fn unit_simplex_measures_match_their_closed_forms() {
     let nodes = unit_triangle();
     let triangle = Simplex::new(&nodes);
-    assert_eq!(triangle.signed_measure(), 0.5);
+    assert_eq!(triangle.signed_measure().into_base(), 0.5);
 
     let nodes = unit_tetrahedron();
     let tetrahedron = Simplex::new(&nodes);
-    assert_eq!(tetrahedron.signed_measure(), 1.0 / 6.0);
+    assert_eq!(tetrahedron.signed_measure().into_base(), 1.0 / 6.0);
 }
 
 #[test]
 fn reversing_node_order_flips_the_sign_of_the_measure() {
     // A negative measure means an inverted element, not a small one. Silently
     // taking the absolute value would hide an inverted mesh.
-    let nodes = [[0.0_f64, 0.0], [0.0, 1.0], [1.0, 0.0]];
+    let nodes = [[0.0_f64, 0.0], [0.0, 1.0], [1.0, 0.0]].map(metres);
     let flipped = Simplex::new(&nodes);
-    assert_eq!(flipped.signed_measure(), -0.5);
+    assert_eq!(flipped.signed_measure().into_base(), -0.5);
 }
 
 #[test]
@@ -51,15 +56,15 @@ fn shape_gradients_cancel_to_rounding() {
     // triangle. An earlier version of this test asserted exact zero and passed
     // — on a geometry that happens to cancel. The bound is what actually
     // holds, and `stiffness_action` does not depend on the stronger claim.
-    let nodes = [[0.3_f64, -1.2], [2.7, 0.4], [-0.9, 3.1]];
+    let nodes = [[0.3_f64, -1.2], [2.7, 0.4], [-0.9, 3.1]].map(metres);
     let element = Simplex::new(&nodes);
     let gradients = element.shape_gradients().expect("non-degenerate");
 
     for component in 0..2 {
-        let total: f64 = gradients.iter().map(|g| g[component]).sum();
+        let total: f64 = gradients.iter().map(|g| g[component].into_base()).sum();
         let scale = gradients
             .iter()
-            .map(|g| g[component].abs())
+            .map(|g| g[component].into_base().abs())
             .fold(1.0_f64, f64::max);
         assert!(
             total.abs() <= scale * f64::EPSILON * 8.0,
@@ -73,16 +78,17 @@ fn shape_gradients_reproduce_a_linear_field() {
     // Consistency: for a linear field f(x) = a.x, sum_i f(x_i) grad N_i = a.
     // This is the property that makes constant strain representable, which the
     // patch test then exercises globally.
-    let nodes = [[0.2_f64, 0.1], [1.7, 0.3], [0.4, 2.2]];
+    let raw = [[0.2_f64, 0.1], [1.7, 0.3], [0.4, 2.2]];
+    let nodes = raw.map(metres);
     let element = Simplex::new(&nodes);
     let gradients = element.shape_gradients().expect("non-degenerate");
 
     let a = [1.7_f64, -0.6];
     let mut recovered = [0.0_f64; 2];
-    for (node, gradient) in nodes.iter().zip(gradients.iter()) {
+    for (node, gradient) in raw.iter().zip(gradients.iter()) {
         let value = a[0] * node[0] + a[1] * node[1];
         for (component, slot) in recovered.iter_mut().enumerate() {
-            *slot += value * gradient[component];
+            *slot += value * gradient[component].into_base();
         }
     }
     for (component, slot) in recovered.iter().enumerate() {
@@ -100,7 +106,7 @@ fn a_degenerate_element_is_rejected_rather_than_returning_infinities() {
     // Three collinear nodes have no area, so no shape gradient exists.
     // Returning infinities would push a plausible NaN into the assembled
     // system, where it is far harder to attribute.
-    let nodes = [[0.0_f64, 0.0], [1.0, 0.0], [2.0, 0.0]];
+    let nodes = [[0.0_f64, 0.0], [1.0, 0.0], [2.0, 0.0]].map(metres);
     let element = Simplex::new(&nodes);
     assert_eq!(element.shape_gradients(), Err(DegenerateElement));
 }
@@ -116,17 +122,17 @@ proptest::proptest! {
         uy in -1e3_f64..1e3,
         young in 1e6_f64..5e11,
     ) {
-        let nodes = [[0.0_f64, 0.0], [1.0, 0.0], [0.0, 1.0]];
+        let nodes = [[0.0_f64, 0.0], [1.0, 0.0], [0.0, 1.0]].map(metres);
         let element = Simplex::new(&nodes);
-        let shift = [ux, uy];
+        let shift = [Length::from_base(ux), Length::from_base(uy)];
         let displacements = [shift, shift, shift];
-        let mut forces = [[0.0_f64; 2]; 3];
+        let mut forces = [[Force::from_base(0.0); 2]; 3];
         stiffness_action(&element, &moduli::<f64>(young, 0.3), &displacements, &mut forces)
             .expect("valid element");
 
         for force in &forces {
             for component in force {
-                proptest::prop_assert_eq!(*component, 0.0);
+                proptest::prop_assert_eq!(component.into_base(), 0.0);
             }
         }
     }
@@ -144,10 +150,11 @@ proptest::proptest! {
         // only to rounding and the strain it feeds is small rather than zero.
         // Asserting exactness here would be asserting a coincidence of one
         // geometry — this bounds it instead.
-        let nodes = [[0.0_f64, 0.0], [x, 0.0], [0.0, y]];
+        let raw = [[0.0_f64, 0.0], [x, 0.0], [0.0, y]];
+        let nodes = raw.map(metres);
         let element = Simplex::new(&nodes);
-        let displacements = nodes.map(|p| [-w * p[1], w * p[0]]);
-        let mut forces = [[0.0_f64; 2]; 3];
+        let displacements = raw.map(|p| [Length::from_base(-w * p[1]), Length::from_base(w * p[0])]);
+        let mut forces = [[Force::from_base(0.0); 2]; 3];
         stiffness_action(&element, &moduli::<f64>(young, 0.3), &displacements, &mut forces)
             .expect("valid element");
 
@@ -156,6 +163,7 @@ proptest::proptest! {
         let bound = young * span * f64::EPSILON * 64.0;
         for force in &forces {
             for component in force {
+                let component = component.into_base();
                 proptest::prop_assert!(
                     component.abs() <= bound,
                     "rotation force {} exceeds the rounding bound {bound}", component
@@ -171,16 +179,16 @@ proptest::proptest! {
         // Skewed rather than axis-aligned: an axis-aligned triangle has a
         // diagonal edge matrix and cancels exactly, which would make this
         // property test agree with the stronger claim for the wrong reason.
-        let nodes = [[0.0_f64, 0.0], [x, skew], [skew, y]];
+        let nodes = [[0.0_f64, 0.0], [x, skew], [skew, y]].map(metres);
         let element = Simplex::new(&nodes);
         let Ok(gradients) = element.shape_gradients() else {
             return Ok(());
         };
         for component in 0..2 {
-            let total: f64 = gradients.iter().map(|g| g[component]).sum();
+            let total: f64 = gradients.iter().map(|g| g[component].into_base()).sum();
             let scale = gradients
                 .iter()
-                .map(|g| g[component].abs())
+                .map(|g| g[component].into_base().abs())
                 .fold(1.0_f64, f64::max);
             proptest::prop_assert!(total.abs() <= scale * f64::EPSILON * 8.0);
         }

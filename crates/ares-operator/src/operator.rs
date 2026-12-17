@@ -1,8 +1,9 @@
 //! The constrained stiffness as an Athena [`LinearOperator`].
+use aequitas::systems::si::quantities::{Force, Length};
 use ares::{DirichletConditions, SimplexMesh};
 use athena_core::LinearOperator;
 use athena_leto::{LetoBackend, LetoBackendError};
-use eunomia::RealField;
+use eunomia::{NumericElement, RealField};
 use leto::{ArrayView1, ArrayViewMut1};
 use leto_ops::RealScalar;
 use proteus::IsotropicModuli;
@@ -28,7 +29,9 @@ pub struct ConstrainedStiffness<'system, T, const D: usize, const N: usize> {
     mesh: SimplexMesh<'system, T, D, N>,
     moduli: IsotropicModuli<T>,
     conditions: DirichletConditions<'system, T, D>,
-    scratch: core::cell::RefCell<Vec<T>>,
+    input: core::cell::RefCell<Vec<Length<T>>>,
+    scratch: core::cell::RefCell<Vec<Length<T>>>,
+    image: core::cell::RefCell<Vec<Force<T>>>,
 }
 
 impl<'system, T: RealField, const D: usize, const N: usize> ConstrainedStiffness<'system, T, D, N> {
@@ -43,12 +46,16 @@ impl<'system, T: RealField, const D: usize, const N: usize> ConstrainedStiffness
         moduli: IsotropicModuli<T>,
         conditions: DirichletConditions<'system, T, D>,
     ) -> Self {
-        let scratch = vec![<T as eunomia::NumericElement>::ZERO; mesh.degrees_of_freedom()];
+        let dofs = mesh.degrees_of_freedom();
+        let zero_length = Length::from_base(<T as NumericElement>::ZERO);
+        let zero_force = Force::from_base(<T as NumericElement>::ZERO);
         Self {
             mesh,
             moduli,
             conditions,
-            scratch: core::cell::RefCell::new(scratch),
+            input: core::cell::RefCell::new(vec![zero_length; dofs]),
+            scratch: core::cell::RefCell::new(vec![zero_length; dofs]),
+            image: core::cell::RefCell::new(vec![zero_force; dofs]),
         }
     }
 
@@ -80,7 +87,11 @@ impl<'system, T: RealField, const D: usize, const N: usize> ConstrainedStiffness
     ///
     /// Returns [`LetoBackendError::LengthMismatch`] when the load lengths do
     /// not match the mesh.
-    pub fn load(&self, external: &[T], right_hand_side: &mut [T]) -> Result<(), LetoBackendError> {
+    pub fn load(
+        &self,
+        external: &[Force<T>],
+        right_hand_side: &mut [Force<T>],
+    ) -> Result<(), LetoBackendError> {
         let mut scratch = self.scratch.borrow_mut();
         self.mesh
             .constrained_load(
@@ -119,13 +130,41 @@ impl<T: RealScalar + RealField, const D: usize, const N: usize> LinearOperator<L
         let output = output
             .as_mut_slice()
             .ok_or(LetoBackendError::NonContiguousVector)?;
+        // Athena's vector is a raw host buffer. Aequitas 0.11 has no safe
+        // by-reference cast from `&[T]` to `&[Length<T>]`, and this crate
+        // forbids unsafe, so the typed assembly borrows these reused buffers.
+        // The copy is the seam; the element kernel still gathers base values
+        // once per cell.
+        if input.len() != self.mesh.degrees_of_freedom() || output.len() != input.len() {
+            return Err(LetoBackendError::LengthMismatch {
+                left: self.mesh.degrees_of_freedom(),
+                right: input.len().min(output.len()),
+            });
+        }
+        {
+            let mut displacement = self.input.borrow_mut();
+            for (slot, value) in displacement.iter_mut().zip(input.iter()) {
+                *slot = Length::from_base(*value);
+            }
+        }
+        let displacement = self.input.borrow();
         let mut scratch = self.scratch.borrow_mut();
-
+        let mut image = self.image.borrow_mut();
         self.mesh
-            .constrained_action(&self.moduli, &self.conditions, input, output, &mut scratch)
+            .constrained_action(
+                &self.moduli,
+                &self.conditions,
+                &displacement,
+                &mut image,
+                &mut scratch,
+            )
             .map_err(|_| LetoBackendError::LengthMismatch {
                 left: self.mesh.degrees_of_freedom(),
                 right: input.len(),
-            })
+            })?;
+        for (slot, value) in output.iter_mut().zip(image.iter()) {
+            *slot = value.into_base();
+        }
+        Ok(())
     }
 }

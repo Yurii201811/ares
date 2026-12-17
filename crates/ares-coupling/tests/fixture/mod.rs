@@ -5,7 +5,8 @@
     reason = "grid indices and division counts become the reals of a mesh coordinate, far inside f64's exact-integer range."
 )]
 
-use ares::PrescribedDisplacement;
+use aequitas::systems::si::quantities::Length;
+use ares::{Component, NodeIndex, PrescribedDisplacement};
 use proteus::IsotropicModuli;
 
 pub fn moduli(young: f64, poisson: f64) -> IsotropicModuli<f64> {
@@ -21,6 +22,7 @@ pub fn moduli(young: f64, poisson: f64) -> IsotropicModuli<f64> {
 /// `x = 2` face as the coupling interface.
 pub struct Fixture {
     pub nodes: Vec<[f64; 2]>,
+    pub length_nodes: Vec<[Length<f64>; 2]>,
     pub cells: Vec<[usize; 3]>,
     pub interface_nodes: Vec<usize>,
     pub interface_facets: Vec<[usize; 2]>,
@@ -56,12 +58,25 @@ impl Fixture {
         let mut clamped = Vec::new();
         for row in 0..=rows {
             let node = index(0, row);
-            clamped.push(PrescribedDisplacement::new(node, 0, 0.0));
-            clamped.push(PrescribedDisplacement::new(node, 1, 0.0));
+            clamped.push(PrescribedDisplacement::new(
+                NodeIndex::new(node),
+                Component::new(0),
+                Length::from_base(0.0),
+            ));
+            clamped.push(PrescribedDisplacement::new(
+                NodeIndex::new(node),
+                Component::new(1),
+                Length::from_base(0.0),
+            ));
         }
         clamped.sort_by_key(ares::PrescribedDisplacement::degree_of_freedom::<2>);
+        let length_nodes = nodes
+            .iter()
+            .map(|point| point.map(Length::from_base))
+            .collect();
         Self {
             nodes,
+            length_nodes,
             cells,
             interface_nodes,
             interface_facets,

@@ -31,10 +31,10 @@
 //! pi (A cos(pi x) sin(pi y) + B sin(pi x) cos(pi y))`, whose gradient
 //! contributes `pi^2 (-A f + B cc, -B f + A cc)`, and `lap u = -2 pi^2 u`.
 
-use ares::SimplexMesh;
+use aequitas::systems::si::quantities::{Force, Length};
+use ares::{Component, ForcePerArea, NodeIndex, PrescribedDisplacement, SimplexMesh};
 
 use super::mesh::{Grid, l2_norm, lame, moduli, solve};
-use ares::PrescribedDisplacement;
 
 const YOUNG: f64 = 200e9;
 const POISSON: f64 = 0.3;
@@ -62,25 +62,35 @@ fn body_force(position: &[f64; 2]) -> [f64; 2] {
 /// `(cell size, L2 error, L2 norm of the exact field)`.
 fn solve_at(divisions: usize) -> (f64, f64, f64) {
     let grid = Grid::new(1.0, 1.0, divisions, divisions);
-    let mesh = SimplexMesh::try_new(&grid.nodes, &grid.cells).expect("valid grid");
+    let nodes = grid.length_nodes::<f64>();
+    let mesh = SimplexMesh::try_new(&nodes, &grid.cells).expect("valid grid");
 
     // The field vanishes on the boundary, so every boundary node is held at
     // zero. Conditions must be strictly increasing in degree of freedom.
     let mut prescribed = Vec::new();
     for node in grid.boundary_nodes() {
-        prescribed.push(PrescribedDisplacement::new(node, 0, 0.0));
-        prescribed.push(PrescribedDisplacement::new(node, 1, 0.0));
+        prescribed.push(PrescribedDisplacement::new(
+            NodeIndex::new(node),
+            Component::new(0),
+            Length::from_base(0.0),
+        ));
+        prescribed.push(PrescribedDisplacement::new(
+            NodeIndex::new(node),
+            Component::new(1),
+            Length::from_base(0.0),
+        ));
     }
 
-    let mut nodal_body_force = vec![0.0_f64; grid.degrees_of_freedom()];
+    let mut nodal_body_force = vec![ForcePerArea::from_base(0.0); grid.degrees_of_freedom()];
     for (node, position) in grid.nodes.iter().enumerate() {
         let value = body_force(position);
-        nodal_body_force[node * 2] = value[0];
-        nodal_body_force[node * 2 + 1] = value[1];
+        nodal_body_force[node * 2] = ForcePerArea::from_base(value[0]);
+        nodal_body_force[node * 2 + 1] = ForcePerArea::from_base(value[1]);
     }
-    let mut external = vec![0.0_f64; grid.degrees_of_freedom()];
+    let mut external = vec![Force::from_base(0.0); grid.degrees_of_freedom()];
     mesh.add_body_force(&nodal_body_force, &mut external)
         .expect("well-shaped");
+    let external: Vec<f64> = external.into_iter().map(Force::into_base).collect();
 
     let computed = solve(&mesh, moduli(YOUNG, POISSON), &prescribed, &external).0;
 

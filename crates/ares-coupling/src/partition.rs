@@ -1,3 +1,4 @@
+use aequitas::systems::si::quantities::{Energy, Force, Length, Stress};
 use ares::{SimplexMesh, TractionBoundary, TractionFacet};
 use ares_operator::ConstrainedStiffness;
 use athena_core::{Cg, CgWorkspace, ConvergencePolicy, Identity, KrylovBackend, Termination};
@@ -36,8 +37,10 @@ pub struct StructuralPartition<'system, T: RealScalar + RealField, const D: usiz
     mesh: SimplexMesh<'system, T, D, N>,
     interface: StructuralInterface<'system, D>,
     facets: Vec<TractionFacet<T, D>>,
-    external: Vec<T>,
-    load: Vec<T>,
+    external: Vec<Force<T>>,
+    load: Vec<Force<T>>,
+    state_typed: Vec<Length<T>>,
+    input_typed: Vec<Stress<T>>,
     policy: ConvergencePolicy<T>,
     backend: LetoBackend<T>,
     workspace: CgWorkspace<LetoBackend<T>>,
@@ -72,11 +75,19 @@ impl<'system, T: RealScalar + RealField, const D: usize, const N: usize>
             mesh,
             interface,
             facets: vec![
-                TractionFacet::new([0; D], [<T as NumericElement>::ZERO; D]);
+                TractionFacet::new(
+                    [0; D],
+                    [Stress::from_base(<T as NumericElement>::ZERO); D],
+                );
                 interface.facets().len()
             ],
-            external: vec![<T as NumericElement>::ZERO; dofs],
-            load: vec![<T as NumericElement>::ZERO; dofs],
+            external: vec![Force::from_base(<T as NumericElement>::ZERO); dofs],
+            load: vec![Force::from_base(<T as NumericElement>::ZERO); dofs],
+            state_typed: vec![Length::from_base(<T as NumericElement>::ZERO); dofs],
+            input_typed: vec![
+                Stress::from_base(<T as NumericElement>::ZERO);
+                interface.input_dimension()
+            ],
             policy,
             backend,
             workspace,
@@ -101,7 +112,11 @@ impl<'system, T: RealScalar + RealField, const D: usize, const N: usize>
     /// # Errors
     ///
     /// Returns [`PartitionError::Interface`] on a length mismatch.
-    pub fn interface_work(&self, traction: &[T], state: &[T]) -> Result<T, PartitionError> {
+    pub fn interface_work(
+        &self,
+        traction: &[Stress<T>],
+        state: &[Length<T>],
+    ) -> Result<Energy<T>, PartitionError> {
         self.interface
             .interface_work(&self.mesh, traction, state)
             .map_err(PartitionError::Interface)
@@ -112,12 +127,12 @@ impl<'system, T: RealScalar + RealField, const D: usize, const N: usize>
     /// # Errors
     ///
     /// Returns [`PartitionError::Solve`] when the state is misshaped.
-    pub fn strain_energy(&self, state: &[T]) -> Result<T, PartitionError> {
-        let mut forces = vec![<T as NumericElement>::ZERO; state.len()];
+    pub fn strain_energy(&self, state: &[Length<T>]) -> Result<Energy<T>, PartitionError> {
+        let mut forces = vec![Force::from_base(<T as NumericElement>::ZERO); state.len()];
         self.mesh
             .internal_forces(self.operator.moduli(), state, &mut forces)
             .map_err(|_| PartitionError::Solve)?;
-        let mut total = <T as NumericElement>::ZERO;
+        let mut total = Energy::from_base(<T as NumericElement>::ZERO);
         for (displacement, force) in state.iter().zip(forces.iter()) {
             total += *displacement * *force;
         }
@@ -143,8 +158,8 @@ impl<'system, T: RealScalar + RealField, const D: usize, const N: usize>
     /// is not a valid boundary, or the solve fails to converge.
     pub fn solve_for_traction(
         &mut self,
-        state: &mut [T],
-        input: &[T],
+        state: &mut [Length<T>],
+        input: &[Stress<T>],
     ) -> Result<(), PartitionError> {
         if state.len() != self.state_dimension() {
             return Err(PartitionError::Interface(
@@ -162,7 +177,7 @@ impl<'system, T: RealScalar + RealField, const D: usize, const N: usize>
             .map_err(|_| PartitionError::Boundary)?;
 
         for slot in &mut self.external {
-            *slot = <T as NumericElement>::ZERO;
+            *slot = Force::from_base(<T as NumericElement>::ZERO);
         }
         boundary
             .add_consistent_loads(&mut self.external)
@@ -171,15 +186,20 @@ impl<'system, T: RealScalar + RealField, const D: usize, const N: usize>
             .load(&self.external, &mut self.load)
             .map_err(|_| PartitionError::Solve)?;
 
-        let right_hand_side = Array1::from_shape_vec([self.load.len()], self.load.clone())
-            .map_err(|_| PartitionError::Solve)?;
+        let right_hand_side = {
+            let values: Vec<T> = self.load.iter().map(|value| *value.as_base()).collect();
+            let len = values.len();
+            Array1::from_shape_vec([len], values).map_err(|_| PartitionError::Solve)?
+        };
         // Warm start from the incoming state: successive coupling iterations
         // differ by whatever the traction changed, so the previous solution is
         // a better guess than zero and the Krylov count falls accordingly.
         {
             let mut view = self.backend.view_mut(&mut self.solution);
             let slots = view.as_mut_slice().ok_or(PartitionError::Solve)?;
-            slots.copy_from_slice(state);
+            for (slot, value) in slots.iter_mut().zip(state.iter()) {
+                *slot = value.into_base();
+            }
         }
 
         let report = Cg::<LetoBackend<T>>::solve_into(
@@ -197,7 +217,10 @@ impl<'system, T: RealScalar + RealField, const D: usize, const N: usize>
         }
 
         let solved = self.backend.view(&self.solution);
-        state.copy_from_slice(solved.as_slice().ok_or(PartitionError::Solve)?);
+        let solved = solved.as_slice().ok_or(PartitionError::Solve)?;
+        for (slot, value) in state.iter_mut().zip(solved.iter()) {
+            *slot = Length::from_base(*value);
+        }
         Ok(())
     }
 }
@@ -239,13 +262,41 @@ impl<T: RealScalar + RealField, const D: usize, const N: usize> Partition<T>
         state: &mut [T],
         input: &[T],
     ) -> Result<(), Self::Error> {
-        self.solve_for_traction(state, input)
+        // Harmonia's `Partition` still exchanges raw host slices. The inherent
+        // solve is typed; this adapter retags at the trait boundary.
+        let zero_length = Length::from_base(<T as NumericElement>::ZERO);
+        let zero_stress = Stress::from_base(<T as NumericElement>::ZERO);
+        self.state_typed.resize(state.len(), zero_length);
+        self.input_typed.resize(input.len(), zero_stress);
+        for (slot, value) in self.state_typed.iter_mut().zip(state.iter()) {
+            *slot = Length::from_base(*value);
+        }
+        for (slot, value) in self.input_typed.iter_mut().zip(input.iter()) {
+            *slot = Stress::from_base(*value);
+        }
+        let mut state_typed = core::mem::take(&mut self.state_typed);
+        let input_typed = core::mem::take(&mut self.input_typed);
+        let result = self.solve_for_traction(&mut state_typed, &input_typed);
+        if result.is_ok() {
+            for (slot, value) in state.iter_mut().zip(state_typed.iter()) {
+                *slot = value.into_base();
+            }
+        }
+        self.state_typed = state_typed;
+        self.input_typed = input_typed;
+        result
     }
 
     fn export(&self, state: &[T], output: &mut [T]) -> Result<(), Self::Error> {
+        let state_typed: Vec<Length<T>> = state.iter().copied().map(Length::from_base).collect();
+        let mut typed_out = vec![Length::from_base(<T as NumericElement>::ZERO); output.len()];
         self.interface
-            .write_displacement(state, output)
-            .map_err(PartitionError::Interface)
+            .write_displacement(&state_typed, &mut typed_out)
+            .map_err(PartitionError::Interface)?;
+        for (slot, value) in output.iter_mut().zip(typed_out.iter()) {
+            *slot = value.into_base();
+        }
+        Ok(())
     }
 }
 

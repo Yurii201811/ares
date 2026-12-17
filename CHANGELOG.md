@@ -1,5 +1,42 @@
 # Changelog
 
+## [0.4.0] - Unreleased
+
+### Changed
+
+- [minor] Workspace providers move to one aequitas 0.11.0 cohort: eunomia
+  0.13.6, proteus-mat 0.5.0, leto 0.53.0, leto-ops 0.53.2, athena-core 0.5.0,
+  athena-leto 0.6.0, horae-time 0.7.0. `harmonia-coupling` 0.2.0 is the
+  matching revision and is not on crates.io yet, so `ares-coupling` takes it
+  from git (`a79cf655`) and is not publishable until that release exists.
+  Downstream crates that depend on `ares-solid` or `ares-operator` 0.3.x need
+  this 0.4.0; nothing else in the Atlas graph depends on Ares today.
+
+- [minor] Stress-valued results use aequitas `Stress`, tension-positive.
+  `CauchyStress::mean_stress` and `von_mises` return `Stress` instead of
+  `Pressure`. `second_deviatoric_invariant` is `Stress × Stress` (the same
+  dimension type as the old `PressureSquared` alias). Components of
+  `CauchyStress` are `Stress`; components of `SmallStrain` are
+  `Dimensionless`. Isotropic Hooke keeps Lamé parameters as `ElasticModulus`
+  through the product and retags the pressure-dimensioned result as `Stress`.
+  Base-unit values are unchanged.
+
+- [minor] Mesh, element, assembly, and boundary values are aequitas
+  quantities. Node coordinates are `Length` (affine position is still
+  aequitas#212). Displacements are `Length`, nodal forces are `Force`,
+  tractions are `Stress`, and body-force density is force per cell content
+  (`ForcePerLength`, `ForcePerArea`, or `ForcePerVolume`). `signed_measure`
+  and `facet_measure` return the measure for `D`. `PrescribedDisplacement::new`
+  takes `NodeIndex` and `Component`. `DirichletConditions::impose` writes a
+  displacement field; identity rows of a force buffer use `impose_identity`
+  and `carry_identity`.
+
+- [minor] Coupling exchange methods take `Stress` traction and `Length`
+  displacement and return `Energy` for interface work and strain energy.
+  Harmonia's `Partition::advance` and `export` stay raw host slices, because
+  that trait is still `&[T]`. `FieldEnvelope` is a Cartesian grid with an
+  `Instant` and does not describe this unstructured facet interface.
+
 ## [0.3.1] - Unreleased
 
 ### Fixed

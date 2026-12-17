@@ -1,3 +1,4 @@
+use aequitas::systems::si::quantities::Dimensionless;
 use eunomia::RealField;
 
 use super::SymmetricTensor;
@@ -9,7 +10,7 @@ use super::SymmetricTensor;
 /// ```
 ///
 /// Strain is dimensionless — a length gradient over a length — so its
-/// components carry no unit conversion. It is a distinct type from a bare
+/// components are [`Dimensionless`]. It is a distinct type from a bare
 /// [`SymmetricTensor`] so a strain cannot be passed where a stress is meant;
 /// the two share an algebra but not a meaning.
 ///
@@ -22,12 +23,12 @@ use super::SymmetricTensor;
 /// phase with a different measure, not a tolerance change to this one.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SmallStrain<T, const D: usize> {
-    tensor: SymmetricTensor<T, D>,
+    tensor: SymmetricTensor<Dimensionless<T>, D>,
 }
 
 impl<T: RealField, const D: usize> SmallStrain<T, D> {
     /// Build from a displacement gradient `grad u`, where
-    /// `gradient[i][j] = du_i / dx_j`.
+    /// `gradient[i][j] = du_i / dx_j`, dimensionless.
     ///
     /// # Theorem: rigid-body motion produces exactly zero strain
     ///
@@ -44,7 +45,7 @@ impl<T: RealField, const D: usize> SmallStrain<T, D> {
     /// motion, and the error would scale with the rotation rather than with
     /// the mesh, so no refinement study would reveal it.
     #[must_use]
-    pub fn from_displacement_gradient(gradient: &[[T; D]; D]) -> Self {
+    pub fn from_displacement_gradient(gradient: &[[Dimensionless<T>; D]; D]) -> Self {
         Self {
             tensor: SymmetricTensor::from_symmetrised(gradient),
         }
@@ -52,13 +53,13 @@ impl<T: RealField, const D: usize> SmallStrain<T, D> {
 
     /// Volumetric strain `tr(eps)`, the relative volume change to first order.
     #[must_use]
-    pub fn volumetric(&self) -> T {
+    pub fn volumetric(&self) -> Dimensionless<T> {
         self.tensor.trace()
     }
 
     /// Deviatoric (shape-changing) strain, `eps - tr(eps)/D * I`.
     #[must_use]
-    pub fn deviatoric(&self) -> SymmetricTensor<T, D> {
+    pub fn deviatoric(&self) -> SymmetricTensor<Dimensionless<T>, D> {
         self.tensor.deviator()
     }
 
@@ -72,9 +73,9 @@ impl<T: RealField, const D: usize> SmallStrain<T, D> {
 }
 
 impl<T, const D: usize> SmallStrain<T, D> {
-    /// Borrow the underlying symmetric tensor.
+    /// Borrow the underlying symmetric tensor of dimensionless components.
     #[must_use]
-    pub const fn tensor(&self) -> &SymmetricTensor<T, D> {
+    pub const fn tensor(&self) -> &SymmetricTensor<Dimensionless<T>, D> {
         &self.tensor
     }
 }

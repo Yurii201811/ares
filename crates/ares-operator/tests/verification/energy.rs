@@ -17,7 +17,10 @@
 //! elasticity: it fails when the operator that was solved is not the operator
 //! the energy is computed from.
 
-use ares::{PrescribedDisplacement, SimplexMesh, TractionBoundary, TractionFacet};
+use aequitas::systems::si::quantities::{Force, Length, Stress};
+use ares::{
+    Component, NodeIndex, PrescribedDisplacement, SimplexMesh, TractionBoundary, TractionFacet,
+};
 use proteus::IsotropicModuli;
 
 use super::balance::{EnergyImbalance, energy_imbalance_bound};
@@ -36,7 +39,8 @@ struct Strip {
 impl Strip {
     fn solved() -> Self {
         let grid = Grid::new(2.0, 1.0, 6, 3);
-        let mesh = SimplexMesh::try_new(&grid.nodes, &grid.cells).expect("valid grid");
+        let nodes = grid.length_nodes::<f64>();
+        let mesh = SimplexMesh::try_new(&nodes, &grid.cells).expect("valid grid");
         let material = moduli(200e9, 0.3);
 
         // Clamp x = 0, pull the far edge in +x and +y at once so the field is
@@ -44,8 +48,16 @@ impl Strip {
         let mut prescribed = Vec::new();
         for row in 0..=grid.rows {
             let node = grid.node_index(0, row);
-            prescribed.push(PrescribedDisplacement::new(node, 0, 0.0));
-            prescribed.push(PrescribedDisplacement::new(node, 1, 0.0));
+            prescribed.push(PrescribedDisplacement::new(
+                NodeIndex::new(node),
+                Component::new(0),
+                Length::from_base(0.0),
+            ));
+            prescribed.push(PrescribedDisplacement::new(
+                NodeIndex::new(node),
+                Component::new(1),
+                Length::from_base(0.0),
+            ));
         }
 
         let mut facets = Vec::new();
@@ -55,14 +67,15 @@ impl Strip {
                     grid.node_index(grid.columns, row),
                     grid.node_index(grid.columns, row + 1),
                 ],
-                [4.0e6_f64, 1.5e6],
+                [Stress::from_base(4.0e6_f64), Stress::from_base(1.5e6)],
             ));
         }
-        let boundary = TractionBoundary::try_new(&facets, &grid.nodes).expect("valid facets");
-        let mut external = vec![0.0_f64; grid.degrees_of_freedom()];
+        let boundary = TractionBoundary::try_new(&facets, &nodes).expect("valid facets");
+        let mut external = vec![Force::from_base(0.0); grid.degrees_of_freedom()];
         boundary
             .add_consistent_loads(&mut external)
             .expect("well-shaped");
+        let external: Vec<f64> = external.into_iter().map(Force::into_base).collect();
 
         let (displacement, threshold) = solve(&mesh, material, &prescribed, &external);
         let constrained = prescribed
@@ -82,11 +95,17 @@ impl Strip {
     /// `K u` from the unconstrained operator: the stored energy is a property
     /// of the body, not of how it was held.
     fn internal_forces(&self, displacement: &[f64]) -> Vec<f64> {
-        let mesh = SimplexMesh::try_new(&self.grid.nodes, &self.grid.cells).expect("valid grid");
-        let mut internal = vec![0.0_f64; self.grid.degrees_of_freedom()];
-        mesh.internal_forces(&self.material, displacement, &mut internal)
+        let nodes = self.grid.length_nodes::<f64>();
+        let mesh = SimplexMesh::try_new(&nodes, &self.grid.cells).expect("valid grid");
+        let displacement: Vec<Length<f64>> = displacement
+            .iter()
+            .copied()
+            .map(Length::from_base)
+            .collect();
+        let mut internal = vec![Force::from_base(0.0); self.grid.degrees_of_freedom()];
+        mesh.internal_forces(&self.material, &displacement, &mut internal)
             .expect("well-shaped");
-        internal
+        internal.into_iter().map(Force::into_base).collect()
     }
 
     /// `U = (1/2) u . K u` and `W = (1/2) u . f_ext` at `displacement`, with

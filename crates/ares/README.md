@@ -16,7 +16,7 @@ rename the dependency and no `use ares::…` changes:
 
 ```toml
 [dependencies]
-ares = { package = "ares-solid", version = "0.3.0" }
+ares = { package = "ares-solid", version = "0.4.0" }
 ```
 
 ## Example
@@ -29,11 +29,15 @@ is exact. Two dimensions means plane strain (`docs/book/balance.md`). The
 example also uses `aequitas` and `proteus-mat`, dependencies of `ares-solid`.
 
 ```rust
-use aequitas::systems::si::quantities::{Dimensionless, Pressure};
+use aequitas::systems::si::quantities::{Dimensionless, Force, Length, Pressure};
 use ares::SimplexMesh;
 use proteus::IsotropicModuli;
 
-let nodes = [[0.0_f64, 0.0], [1.0, 0.0], [0.0, 1.0]];
+let nodes = [
+    [Length::from_base(0.0_f64), Length::from_base(0.0)],
+    [Length::from_base(1.0), Length::from_base(0.0)],
+    [Length::from_base(0.0), Length::from_base(1.0)],
+];
 let mesh = SimplexMesh::try_new(&nodes, &[[0, 1, 2]]).expect("one positively wound cell");
 let moduli = IsotropicModuli::from_young_poisson(
     Pressure::from_base(2.5),
@@ -43,10 +47,18 @@ let moduli = IsotropicModuli::from_young_poisson(
 
 // Degree of freedom `node * 2 + component`; only node 1 moves, in x.
 let e = 1.0 / 1024.0;
-let mut forces = [0.0; 6];
-mesh.internal_forces(&moduli, &[0.0, 0.0, e, 0.0, 0.0, 0.0], &mut forces)
-    .expect("one entry per degree of freedom");
-assert_eq!(forces, [-1.5 * e, -0.5 * e, 1.5 * e, 0.0, 0.0, 0.5 * e]);
+let z = Length::from_base(0.0);
+let mut forces = [Force::from_base(0.0); 6];
+mesh.internal_forces(
+    &moduli,
+    &[z, z, Length::from_base(e), z, z, z],
+    &mut forces,
+)
+.expect("one entry per degree of freedom");
+assert_eq!(
+    forces.map(Force::into_base),
+    [-1.5 * e, -0.5 * e, 1.5 * e, 0.0, 0.0, 0.5 * e]
+);
 ```
 
 ## Scope

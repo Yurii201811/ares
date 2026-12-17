@@ -64,7 +64,8 @@
 //! mutation is a no-op rather than a defect the suite misses.
 
 use super::support::{cube_patch, lame, moduli, square_patch};
-use ares::SimplexMesh;
+use aequitas::systems::si::quantities::{Force, Length};
+use ares::{CellContent, Dim, SimplexMesh};
 
 // ---------------------------------------------------------------------------
 // Rigid-body null space, assembled
@@ -78,17 +79,21 @@ fn a_rigid_translation_of_the_whole_mesh_is_exactly_force_free() {
     let (nodes, cells, _) = square_patch();
     let mesh = SimplexMesh::try_new(&nodes, &cells).expect("valid patch");
 
-    let shift = [4.2_f64, -7.5];
-    let mut displacements = [0.0_f64; 10];
+    let shift = [Length::from_base(4.2_f64), Length::from_base(-7.5)];
+    let mut displacements = [Length::from_base(0.0); 10];
     for slot in displacements.as_chunks_mut::<2>().0 {
         *slot = shift;
     }
-    let mut forces = [1.0_f64; 10];
+    let mut forces = [Force::from_base(1.0); 10];
     mesh.internal_forces(&moduli::<f64>(200e9, 0.3), &displacements, &mut forces)
         .expect("well-shaped fields");
 
     for (dof, force) in forces.iter().enumerate() {
-        assert_eq!(*force, 0.0, "translation produced a force at dof {dof}");
+        assert_eq!(
+            force.into_base(),
+            0.0,
+            "translation produced a force at dof {dof}"
+        );
     }
 }
 
@@ -100,12 +105,13 @@ fn the_force_field_is_written_not_accumulated() {
     let (nodes, cells, _) = square_patch();
     let mesh = SimplexMesh::try_new(&nodes, &cells).expect("valid patch");
     let m = moduli::<f64>(200e9, 0.3);
-    let displacements: [f64; 10] = core::array::from_fn(|i| 1e-4 * (i as f64).sin());
+    let displacements: [Length<f64>; 10] =
+        core::array::from_fn(|i| Length::from_base(1e-4 * (i as f64).sin()));
 
-    let mut once = [0.0_f64; 10];
+    let mut once = [Force::from_base(0.0); 10];
     mesh.internal_forces(&m, &displacements, &mut once)
         .expect("well-shaped");
-    let mut reused = [9.9e9_f64; 10];
+    let mut reused = [Force::from_base(9.9e9); 10];
     mesh.internal_forces(&m, &displacements, &mut reused)
         .expect("well-shaped");
     assert_eq!(once, reused);
@@ -118,12 +124,14 @@ fn the_force_field_is_written_not_accumulated() {
 /// Impose `u(x) = a + G x` at every node of a `D`-dimensional patch, then
 /// assert the two halves of the patch test.
 fn assert_patch_test<const D: usize, const N: usize, const NODES: usize, const CELLS: usize>(
-    nodes: &[[f64; D]; NODES],
+    nodes: &[[Length<f64>; D]; NODES],
     cells: &[[usize; N]; CELLS],
     interior: usize,
     offset: [f64; D],
     gradient: [[f64; D]; D],
-) {
+) where
+    Dim<D>: CellContent<f64>,
+{
     let (young, poisson) = (200e9, 0.3);
     let (lambda, mu) = lame(young, poisson);
     let mesh = SimplexMesh::try_new(nodes, cells).expect("valid patch");
@@ -132,14 +140,14 @@ fn assert_patch_test<const D: usize, const N: usize, const NODES: usize, const C
     // links std, so the field vectors are heap-allocated here. The library
     // itself never allocates.
     // u_i = a + G x_i, evaluated per node.
-    let mut displacements = vec![0.0_f64; NODES * D];
+    let mut displacements = vec![Length::from_base(0.0); NODES * D];
     for (node, position) in nodes.iter().enumerate() {
         for component in 0..D {
             let mut value = offset[component];
             for axis in 0..D {
-                value += gradient[component][axis] * position[axis];
+                value += gradient[component][axis] * position[axis].into_base();
             }
-            displacements[node * D + component] = value;
+            displacements[node * D + component] = Length::from_base(value);
         }
     }
 
@@ -150,7 +158,9 @@ fn assert_patch_test<const D: usize, const N: usize, const NODES: usize, const C
         .iter()
         .flat_map(|row| row.iter())
         .fold(0.0_f64, |m, v| m.max(v.abs()));
-    let displacement_magnitude = displacements.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+    let displacement_magnitude = displacements
+        .iter()
+        .fold(0.0_f64, |m, v| m.max(v.into_base().abs()));
 
     // Largest shape gradient anywhere in the patch, which sets both the strain
     // conditioning and the force scale below. Measured rather than assumed,
@@ -158,15 +168,15 @@ fn assert_patch_test<const D: usize, const N: usize, const NODES: usize, const C
     let mut gradient_magnitude = 0.0_f64;
     let mut total_measure = 0.0_f64;
     for connectivity in cells {
-        let mut coordinates = [[0.0_f64; D]; N];
+        let mut coordinates = [[Length::from_base(0.0); D]; N];
         for (slot, node) in coordinates.iter_mut().zip(connectivity.iter()) {
             *slot = nodes[*node];
         }
         let element = ares::Simplex::new(&coordinates);
-        total_measure += element.signed_measure();
+        total_measure += <Dim<D> as CellContent<f64>>::to_base(&element.signed_measure());
         for shape in &element.shape_gradients().expect("non-degenerate") {
             for component in shape {
-                gradient_magnitude = gradient_magnitude.max(component.abs());
+                gradient_magnitude = gradient_magnitude.max(component.into_base().abs());
             }
         }
     }
@@ -183,11 +193,12 @@ fn assert_patch_test<const D: usize, const N: usize, const NODES: usize, const C
         let recovered = strain.tensor().components();
         for i in 0..D {
             for j in 0..D {
+                let recovered = recovered[i][j].into_base();
                 assert!(
-                    (recovered[i][j] - expected_strain[i][j]).abs() <= strain_bound,
+                    (recovered - expected_strain[i][j]).abs() <= strain_bound,
                     "cell {cell} strain [{i}][{j}] is {} but the field imposes {} \
                      (bound {strain_bound:.3e})",
-                    recovered[i][j],
+                    recovered,
                     expected_strain[i][j]
                 );
             }
@@ -195,7 +206,7 @@ fn assert_patch_test<const D: usize, const N: usize, const NODES: usize, const C
     }
 
     // Half two: interior nodes carry no internal force.
-    let mut forces = vec![0.0_f64; NODES * D];
+    let mut forces = vec![Force::from_base(0.0); NODES * D];
     mesh.internal_forces(&moduli::<f64>(young, poisson), &displacements, &mut forces)
         .expect("well-shaped");
 
@@ -209,7 +220,7 @@ fn assert_patch_test<const D: usize, const N: usize, const NODES: usize, const C
         * gradient_magnitude
         * f64::EPSILON;
     for component in 0..D {
-        let residual = forces[interior * D + component];
+        let residual = forces[interior * D + component].into_base();
         assert!(
             residual.abs() <= force_bound,
             "interior node {interior} carries force {residual:.6e} in component {component}, \
@@ -221,7 +232,9 @@ fn assert_patch_test<const D: usize, const N: usize, const NODES: usize, const C
     // constant stress implies must sum to zero. This is independent of the
     // interior assertion and catches a scatter that drops a cell entirely.
     for component in 0..D {
-        let total: f64 = (0..NODES).map(|node| forces[node * D + component]).sum();
+        let total: f64 = (0..NODES)
+            .map(|node| forces[node * D + component].into_base())
+            .sum();
         assert!(
             total.abs() <= force_bound,
             "component {component} of the patch is not equilibrated: {total:.6e}"
@@ -238,7 +251,7 @@ fn assert_patch_test<const D: usize, const N: usize, const NODES: usize, const C
         .iter()
         .enumerate()
         .filter(|(dof, _)| dof / D != interior)
-        .fold(0.0_f64, |m, (_, f)| m.max(f.abs()));
+        .fold(0.0_f64, |m, (_, f)| m.max(f.into_base().abs()));
     assert!(
         boundary_force > force_bound * 1e3,
         "the patch carries no boundary traction ({boundary_force:.3e}), so the interior \
@@ -331,37 +344,46 @@ fn the_patch_test_holds_at_f32() {
     // secretly computes in f64 would pass an f64 test and this one; one that
     // computes in f32 and reports f64 would fail here.
     let (nodes64, cells, interior) = square_patch();
-    let nodes: [[f32; 2]; 5] = nodes64.map(|p| [p[0] as f32, p[1] as f32]);
+    let nodes: [[Length<f32>; 2]; 5] = nodes64.map(|p| {
+        [
+            Length::from_base(p[0].into_base() as f32),
+            Length::from_base(p[1].into_base() as f32),
+        ]
+    });
     let mesh = SimplexMesh::try_new(&nodes, &cells).expect("valid patch");
     let (young, poisson) = (200e9_f64, 0.3);
     let (lambda, mu) = lame(young, poisson);
 
     let gradient = [[1.3e-4_f32, -0.7e-4], [0.4e-4, 2.1e-4]];
-    let mut displacements = [0.0_f32; 10];
+    let mut displacements = [Length::from_base(0.0_f32); 10];
     for (node, position) in nodes.iter().enumerate() {
         for component in 0..2 {
-            displacements[node * 2 + component] =
-                gradient[component][0] * position[0] + gradient[component][1] * position[1];
+            displacements[node * 2 + component] = Length::from_base(
+                gradient[component][0] * position[0].into_base()
+                    + gradient[component][1] * position[1].into_base(),
+            );
         }
     }
 
-    let mut forces = [0.0_f32; 10];
+    let mut forces = [Force::from_base(0.0_f32); 10];
     mesh.internal_forces(&moduli::<f32>(young, poisson), &displacements, &mut forces)
         .expect("well-shaped");
 
-    let displacement_magnitude = displacements.iter().fold(0.0_f32, |m, v| m.max(v.abs()));
+    let displacement_magnitude = displacements
+        .iter()
+        .fold(0.0_f32, |m, v| m.max(v.into_base().abs()));
     let mut gradient_magnitude = 0.0_f32;
     let mut total_measure = 0.0_f32;
     for connectivity in &cells {
-        let mut coordinates = [[0.0_f32; 2]; 3];
+        let mut coordinates = [[Length::from_base(0.0_f32); 2]; 3];
         for (slot, node) in coordinates.iter_mut().zip(connectivity.iter()) {
             *slot = nodes[*node];
         }
         let element = ares::Simplex::new(&coordinates);
-        total_measure += element.signed_measure();
+        total_measure += element.signed_measure().into_base();
         for shape in &element.shape_gradients().expect("non-degenerate") {
             for component in shape {
-                gradient_magnitude = gradient_magnitude.max(component.abs());
+                gradient_magnitude = gradient_magnitude.max(component.into_base().abs());
             }
         }
     }
@@ -374,7 +396,7 @@ fn the_patch_test_holds_at_f32() {
         * f32::EPSILON;
 
     for component in 0..2 {
-        let residual = forces[interior * 2 + component];
+        let residual = forces[interior * 2 + component].into_base();
         assert!(
             residual.abs() <= bound,
             "interior residual {residual:.6e} exceeds the f32 bound {bound:.3e}"

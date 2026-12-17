@@ -1,6 +1,8 @@
+use aequitas::systems::si::quantities::{Dimensionless, Length};
 use eunomia::{NumericElement, RealField};
 
 use super::{DegenerateElement, Simplex};
+use crate::measure::{self, dimensionless_row};
 
 impl<T: RealField, const D: usize, const N: usize> Simplex<'_, T, D, N> {
     /// The displacement gradient `grad u` this element reconstructs from its
@@ -13,9 +15,19 @@ impl<T: RealField, const D: usize, const N: usize> Simplex<'_, T, D, N> {
     /// Returns [`DegenerateElement`] when the element has collapsed.
     pub fn displacement_gradient(
         &self,
-        displacements: &[[T; D]; N],
-    ) -> Result<[[T; D]; D], DegenerateElement> {
-        Ok(accumulate_gradient(&self.shape_gradients()?, displacements))
+        displacements: &[[Length<T>; D]; N],
+    ) -> Result<[[Dimensionless<T>; D]; D], DegenerateElement> {
+        let shape = self.shape_gradients_base()?;
+        let mut raw = [[<T as NumericElement>::ZERO; D]; N];
+        for (slot, row) in raw.iter_mut().zip(displacements.iter()) {
+            *slot = measure::bases(row);
+        }
+        let gradient = accumulate_gradient(&shape, &raw);
+        let mut out = [[Dimensionless::from_base(<T as NumericElement>::ZERO); D]; D];
+        for (slot, row) in out.iter_mut().zip(gradient.iter()) {
+            *slot = dimensionless_row(row);
+        }
+        Ok(out)
     }
 }
 

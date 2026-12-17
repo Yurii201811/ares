@@ -13,6 +13,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+aequitas.workspace = true
 ares.workspace = true
 athena-core.workspace = true
 athena-leto.workspace = true

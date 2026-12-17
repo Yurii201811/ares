@@ -1,4 +1,5 @@
-use eunomia::RealField;
+use aequitas::systems::si::quantities::{Force, Length};
+use eunomia::{NumericElement, RealField};
 use proteus::IsotropicModuli;
 
 use super::{MisshapedField, SimplexMesh};
@@ -46,9 +47,9 @@ impl<T: RealField, const D: usize, const N: usize> SimplexMesh<'_, T, D, N> {
         &self,
         moduli: &IsotropicModuli<T>,
         conditions: &DirichletConditions<'_, T, D>,
-        input: &[T],
-        output: &mut [T],
-        scratch: &mut [T],
+        input: &[Length<T>],
+        output: &mut [Force<T>],
+        scratch: &mut [Length<T>],
     ) -> Result<(), MisshapedField> {
         let expected = self.degrees_of_freedom();
         if scratch.len() != expected {
@@ -68,7 +69,7 @@ impl<T: RealField, const D: usize, const N: usize> SimplexMesh<'_, T, D, N> {
         conditions.project(scratch);
         self.internal_forces(moduli, scratch, output)?;
         conditions.project(output);
-        conditions.carry(input, output);
+        conditions.carry_identity(input, output);
         Ok(())
     }
 
@@ -99,9 +100,9 @@ impl<T: RealField, const D: usize, const N: usize> SimplexMesh<'_, T, D, N> {
         &self,
         moduli: &IsotropicModuli<T>,
         conditions: &DirichletConditions<'_, T, D>,
-        external: &[T],
-        load: &mut [T],
-        scratch: &mut [T],
+        external: &[Force<T>],
+        load: &mut [Force<T>],
+        scratch: &mut [Length<T>],
     ) -> Result<(), MisshapedField> {
         let expected = self.degrees_of_freedom();
         if scratch.len() != expected {
@@ -119,7 +120,7 @@ impl<T: RealField, const D: usize, const N: usize> SimplexMesh<'_, T, D, N> {
 
         // scratch = u_g: the prescribed values, zero elsewhere.
         for slot in scratch.iter_mut() {
-            *slot = <T as eunomia::NumericElement>::ZERO;
+            *slot = Length::from_base(<T as NumericElement>::ZERO);
         }
         conditions.impose(scratch);
 
@@ -129,7 +130,10 @@ impl<T: RealField, const D: usize, const N: usize> SimplexMesh<'_, T, D, N> {
             *slot = *applied - *slot;
         }
         conditions.project(load);
-        conditions.impose(load);
+        // Identity rows store the prescribed displacement's base value in the
+        // force buffer. The Krylov vector is one slice; those entries are the
+        // displacement, and the free entries are forces.
+        conditions.impose_identity(load);
         Ok(())
     }
 }

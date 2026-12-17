@@ -13,15 +13,20 @@
 )]
 
 use super::support::moduli;
+use aequitas::systems::si::quantities::{Dimensionless, Stress};
 use ares::{CauchyStress, PressureSquared, SmallStrain, SymmetricTensor, isotropic_hooke};
 use eunomia::RealField;
 
+fn dl<T: Copy>(value: T) -> Dimensionless<T> {
+    Dimensionless::from_base(value)
+}
+
 fn uniaxial_strain<T: RealField, const D: usize>(e: f64) -> SmallStrain<T, D> {
-    let mut gradient = [[T::from_f64(0.0); D]; D];
+    let mut gradient = [[dl(T::from_f64(0.0)); D]; D];
     if let Some(row) = gradient.first_mut()
         && let Some(entry) = row.first_mut()
     {
-        *entry = T::from_f64(e);
+        *entry = dl(T::from_f64(e));
     }
     SmallStrain::from_displacement_gradient(&gradient)
 }
@@ -57,11 +62,11 @@ fn hooke_matches_the_closed_form_for_a_uniaxial_strain() {
     let stress = isotropic_hooke(&m, &uniaxial_strain::<f64, 3>(e));
     let c = stress.tensor().components();
 
-    assert_eq!(c[0][0], 2.0 * mu * e + lambda * e);
-    assert_eq!(c[1][1], lambda * e);
-    assert_eq!(c[2][2], lambda * e);
-    assert_eq!(c[0][1], 0.0);
-    assert_eq!(c[1][2], 0.0);
+    assert_eq!(*c[0][0].as_base(), 2.0 * mu * e + lambda * e);
+    assert_eq!(*c[1][1].as_base(), lambda * e);
+    assert_eq!(*c[2][2].as_base(), lambda * e);
+    assert_eq!(*c[0][1].as_base(), 0.0);
+    assert_eq!(*c[1][2].as_base(), 0.0);
 }
 
 #[test]
@@ -74,14 +79,14 @@ fn pure_shear_strain_gives_pure_shear_stress() {
     let g = 4e-4_f64;
 
     // grad u with only du_x/dy = g gives eps_xy = g/2.
-    let gradient = [[0.0_f64, g], [0.0, 0.0]];
+    let gradient = [[dl(0.0_f64), dl(g)], [dl(0.0), dl(0.0)]];
     let strain = SmallStrain::<f64, 2>::from_displacement_gradient(&gradient);
     let stress = isotropic_hooke(&m, &strain);
     let c = stress.tensor().components();
 
-    assert_eq!(c[0][0], 0.0);
-    assert_eq!(c[1][1], 0.0);
-    assert_eq!(c[0][1], 2.0 * mu * (g / 2.0));
+    assert_eq!(*c[0][0].as_base(), 0.0);
+    assert_eq!(*c[1][1].as_base(), 0.0);
+    assert_eq!(*c[0][1].as_base(), 2.0 * mu * (g / 2.0));
     assert_eq!(c[0][1], c[1][0]);
 }
 
@@ -93,15 +98,19 @@ fn hydrostatic_strain_gives_hydrostatic_stress() {
     let mu = *m.shear_modulus().as_base();
     let e = 1e-4_f64;
 
-    let gradient = [[e, 0.0, 0.0], [0.0, e, 0.0], [0.0, 0.0, e]];
+    let gradient = [
+        [dl(e), dl(0.0), dl(0.0)],
+        [dl(0.0), dl(e), dl(0.0)],
+        [dl(0.0), dl(0.0), dl(e)],
+    ];
     let strain = SmallStrain::<f64, 3>::from_displacement_gradient(&gradient);
     let stress = isotropic_hooke(&m, &strain);
     let c = stress.tensor().components();
 
     let expected = 2.0 * mu * e + lambda * (3.0 * e);
-    assert_eq!(c[0][0], expected);
-    assert_eq!(c[1][1], expected);
-    assert_eq!(c[2][2], expected);
+    assert_eq!(*c[0][0].as_base(), expected);
+    assert_eq!(*c[1][1].as_base(), expected);
+    assert_eq!(*c[2][2].as_base(), expected);
     // Purely hydrostatic: no deviatoric part, so no von Mises stress.
     assert_eq!(stress.von_mises().into_base(), 0.0);
 }
@@ -111,13 +120,17 @@ fn assert_rigid_motion_is_stress_free<T: RealField>() {
     // re-established here: zero strain maps to zero stress by linearity.
     let w = T::from_f64(0.37);
     let zero = T::from_f64(0.0);
-    let gradient = [[zero, w, -w], [-w, zero, w], [w, -w, zero]];
+    let gradient = [
+        [dl(zero), dl(w), dl(-w)],
+        [dl(-w), dl(zero), dl(w)],
+        [dl(w), dl(-w), dl(zero)],
+    ];
     let strain = SmallStrain::<T, 3>::from_displacement_gradient(&gradient);
     let stress = isotropic_hooke(&moduli::<T>(200e9, 0.3), &strain);
 
     for row in stress.tensor().components() {
         for entry in row {
-            assert!(*entry == zero, "rigid rotation produced stress");
+            assert!(*entry.as_base() == zero, "rigid rotation produced stress");
         }
     }
 }
@@ -143,12 +156,16 @@ fn uniaxial_stress_recovers_youngs_modulus() {
     let m = moduli::<f64>(young, poisson);
 
     let lateral = -poisson * e;
-    let gradient = [[e, 0.0, 0.0], [0.0, lateral, 0.0], [0.0, 0.0, lateral]];
+    let gradient = [
+        [dl(e), dl(0.0), dl(0.0)],
+        [dl(0.0), dl(lateral), dl(0.0)],
+        [dl(0.0), dl(0.0), dl(lateral)],
+    ];
     let strain = SmallStrain::<f64, 3>::from_displacement_gradient(&gradient);
     let stress = isotropic_hooke(&m, &strain);
     let c = stress.tensor().components();
 
-    let axial = c[0][0];
+    let axial = *c[0][0].as_base();
     let recovered = axial / e;
     // Several multiplications and a subtraction with cancellation in the
     // transverse terms; 32 ULP at the modulus scale covers it.
@@ -159,8 +176,8 @@ fn uniaxial_stress_recovers_youngs_modulus() {
     );
     // The transverse stresses vanish, which is what makes this uniaxial
     // *stress* rather than uniaxial strain.
-    assert!(c[1][1].abs() <= young * f64::EPSILON * 32.0);
-    assert!(c[2][2].abs() <= young * f64::EPSILON * 32.0);
+    assert!(c[1][1].as_base().abs() <= young * f64::EPSILON * 32.0);
+    assert!(c[2][2].as_base().abs() <= young * f64::EPSILON * 32.0);
 }
 
 // ---------------------------------------------------------------------------
@@ -173,13 +190,17 @@ fn von_mises_matches_the_uniaxial_closed_form() {
     let (young, poisson, e) = (200e9_f64, 0.3_f64, 1e-3_f64);
     let m = moduli::<f64>(young, poisson);
     let lateral = -poisson * e;
-    let gradient = [[e, 0.0, 0.0], [0.0, lateral, 0.0], [0.0, 0.0, lateral]];
+    let gradient = [
+        [dl(e), dl(0.0), dl(0.0)],
+        [dl(0.0), dl(lateral), dl(0.0)],
+        [dl(0.0), dl(0.0), dl(lateral)],
+    ];
     let stress = isotropic_hooke(
         &m,
         &SmallStrain::<f64, 3>::from_displacement_gradient(&gradient),
     );
 
-    let axial = stress.tensor().components()[0][0];
+    let axial = *stress.tensor().components()[0][0].as_base();
     let equivalent = stress.von_mises().into_base();
     let tolerance = axial.abs() * f64::EPSILON * 64.0;
     assert!(
@@ -199,10 +220,11 @@ fn von_mises_under_pure_shear_is_root_three_times_the_shear_stress() {
     let mu = *m.shear_modulus().as_base();
     let g = 4e-4_f64;
 
-    let strain = SmallStrain::<f64, 2>::from_displacement_gradient(&[[0.0, g], [0.0, 0.0]]);
+    let strain =
+        SmallStrain::<f64, 2>::from_displacement_gradient(&[[dl(0.0), dl(g)], [dl(0.0), dl(0.0)]]);
     let stress = isotropic_hooke(&m, &strain);
 
-    let tau = stress.tensor().components()[0][1];
+    let tau = *stress.tensor().components()[0][1].as_base();
     assert_eq!(tau, mu * g); // 2 mu * (g/2)
 
     let expected = 3.0_f64.sqrt() * tau;
@@ -224,13 +246,17 @@ fn second_deviatoric_invariant_matches_the_uniaxial_closed_form() {
     let (young, poisson, e) = (200e9_f64, 0.3_f64, 1e-3_f64);
     let m = moduli::<f64>(young, poisson);
     let lateral = -poisson * e;
-    let gradient = [[e, 0.0, 0.0], [0.0, lateral, 0.0], [0.0, 0.0, lateral]];
+    let gradient = [
+        [dl(e), dl(0.0), dl(0.0)],
+        [dl(0.0), dl(lateral), dl(0.0)],
+        [dl(0.0), dl(0.0), dl(lateral)],
+    ];
     let stress = isotropic_hooke(
         &m,
         &SmallStrain::<f64, 3>::from_displacement_gradient(&gradient),
     );
 
-    let axial = stress.tensor().components()[0][0];
+    let axial = *stress.tensor().components()[0][0].as_base();
     let invariant: PressureSquared<f64> = stress.second_deviatoric_invariant();
     let expected = axial * axial / 3.0;
     let tolerance = expected.abs() * f64::EPSILON * 64.0;
@@ -249,10 +275,11 @@ fn second_deviatoric_invariant_of_pure_shear_is_tau_squared() {
     let mu = *m.shear_modulus().as_base();
     let g = 4e-4_f64;
 
-    let strain = SmallStrain::<f64, 2>::from_displacement_gradient(&[[0.0, g], [0.0, 0.0]]);
+    let strain =
+        SmallStrain::<f64, 2>::from_displacement_gradient(&[[dl(0.0), dl(g)], [dl(0.0), dl(0.0)]]);
     let stress = isotropic_hooke(&m, &strain);
 
-    let tau = stress.tensor().components()[0][1];
+    let tau = *stress.tensor().components()[0][1].as_base();
     assert_eq!(tau, mu * g); // 2 mu * (g/2)
     let invariant: PressureSquared<f64> = stress.second_deviatoric_invariant();
     assert_eq!(*invariant.as_base(), tau * tau);
@@ -269,7 +296,7 @@ fn von_mises_is_insensitive_to_hydrostatic_pressure() {
     for (i, row) in shifted.iter_mut().enumerate() {
         for (j, entry) in row.iter_mut().enumerate() {
             if i == j {
-                *entry += p;
+                *entry = Stress::from_base(*entry.as_base() + p);
             }
         }
     }
@@ -290,8 +317,8 @@ fn the_deviatoric_stress_is_trace_free() {
     let m = moduli::<f64>(70e9, 0.33);
     let stress = isotropic_hooke(&m, &uniaxial_strain::<f64, 3>(2e-3));
     let trace = stress.deviatoric().trace();
-    let scale = stress.tensor().components()[0][0].abs().max(1.0);
-    assert!(trace.abs() <= scale * f64::EPSILON * 8.0);
+    let scale = stress.tensor().components()[0][0].as_base().abs().max(1.0);
+    assert!(trace.as_base().abs() <= scale * f64::EPSILON * 8.0);
 }
 
 #[test]
@@ -345,8 +372,8 @@ proptest::proptest! {
         let single = isotropic_hooke(&m, &uniaxial_strain::<f64, 3>(e));
         let scaled = isotropic_hooke(&m, &uniaxial_strain::<f64, 3>(k * e));
 
-        let expected = single.tensor().components()[0][0] * k;
-        let actual = scaled.tensor().components()[0][0];
+        let expected = *single.tensor().components()[0][0].as_base() * k;
+        let actual = *scaled.tensor().components()[0][0].as_base();
         let scale = expected.abs().max(1.0);
         proptest::prop_assert!((actual - expected).abs() <= scale * f64::EPSILON * 16.0);
     }
@@ -361,10 +388,13 @@ proptest::proptest! {
     ) {
         // Angular-momentum balance requires a symmetric Cauchy stress.
         let m = moduli::<f64>(young, poisson);
-        let strain = SmallStrain::<f64, 2>::from_displacement_gradient(&[[a, b], [b, d]]);
+        let strain = SmallStrain::<f64, 2>::from_displacement_gradient(&[
+            [dl(a), dl(b)],
+            [dl(b), dl(d)],
+        ]);
         let stress = isotropic_hooke(&m, &strain);
         let c = stress.tensor().components();
-        proptest::prop_assert_eq!(c[0][1], c[1][0]);
+        proptest::prop_assert_eq!(*c[0][1].as_base(), *c[1][0].as_base());
     }
 
     #[test]
@@ -379,7 +409,10 @@ proptest::proptest! {
         // A NaN here would mean a negative J2, which is structurally
         // impossible — so this also guards the invariant's construction.
         let m = moduli::<f64>(young, poisson);
-        let strain = SmallStrain::<f64, 2>::from_displacement_gradient(&[[a, b], [b, d]]);
+        let strain = SmallStrain::<f64, 2>::from_displacement_gradient(&[
+            [dl(a), dl(b)],
+            [dl(b), dl(d)],
+        ]);
         let equivalent = isotropic_hooke(&m, &strain).von_mises().into_base();
         proptest::prop_assert!(equivalent >= 0.0 && equivalent.is_finite());
     }
