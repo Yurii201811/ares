@@ -10,9 +10,12 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+# Not publishable until harmonia-coupling 0.2.0 is on crates.io. The 0.11
+# cohort lives on that unpublished revision; 0.1.5 cannot share its aequitas.
+publish = false
 
 [dependencies]
+aequitas.workspace = true
 ares.workspace = true
 ares-operator.workspace = true
 athena-core.workspace = true
@@ -24,7 +27,7 @@ leto-ops.workspace = true
 
 [dev-dependencies]
 aequitas.workspace = true
-horae = { package = "horae-time", version = "0.4.0", default-features = false }
+horae = { package = "horae-time", version = "0.7.0", default-features = false }
 proteus.workspace = true
 
 [lints]

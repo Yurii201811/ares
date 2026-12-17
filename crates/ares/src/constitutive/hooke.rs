@@ -1,3 +1,4 @@
+use aequitas::systems::si::quantities::{ElasticModulus, Pressure, Stress};
 use eunomia::{NumericElement, RealField};
 use proteus::IsotropicModuli;
 
@@ -14,9 +15,11 @@ use crate::kinematics::{SmallStrain, SymmetricTensor};
 ///
 /// The moduli come from [`proteus::IsotropicModuli`], which owns the
 /// `(E, nu) <-> (lambda, mu) <-> (c_p, c_s)` conversion contract and the named
-/// material catalog. Ares stores no material constant and names no alloy
-/// (atlas ADR 0055 R2): it applies a closure it is handed, and a caller that
-/// wants steel asks Proteus for steel.
+/// material catalog. Proteus still quotes Lamé parameters as pressure.
+/// [`ElasticModulus::from_pressure`] retags them without changing the base
+/// value, and the arithmetic below stays on that modulus. Ares stores no
+/// material constant and names no alloy (atlas ADR 0055 R2): it applies a
+/// closure it is handed, and a caller that wants steel asks Proteus for steel.
 ///
 /// # Theorem
 ///
@@ -31,23 +34,39 @@ use crate::kinematics::{SmallStrain, SymmetricTensor};
 /// stress here: `lambda * 0 * I + 2 mu * 0`. Rigid-body stress-freedom is
 /// therefore a property of the kinematics, carried through unchanged rather
 /// than re-established.
+///
+/// # Typing
+///
+/// `ElasticModulus × Dimensionless` is a pressure: aequitas drops semantic
+/// markers on multiplication. Hooke's law assigns the stress marker to that
+/// pressure. The base-unit value is the product the raw formula computed.
 #[must_use]
 pub fn isotropic_hooke<T: RealField, const D: usize>(
     moduli: &IsotropicModuli<T>,
     strain: &SmallStrain<T, D>,
 ) -> CauchyStress<T, D> {
     let two = <T as NumericElement>::ONE + <T as NumericElement>::ONE;
-    let lambda = *moduli.lame_lambda().as_base();
-    let mu = *moduli.shear_modulus().as_base();
+    // `ElasticModulus::from_pressure` is this retag. Proteus already stores
+    // base pascals, and `from_pressure` additionally requires `UnitScalar`,
+    // which `RealField` does not imply.
+    let lambda = ElasticModulus::from_base(*moduli.lame_lambda().as_base());
+    let mu = ElasticModulus::from_base(*moduli.shear_modulus().as_base());
     let volumetric = strain.volumetric();
 
-    let mut components = *strain.tensor().components();
-    for (i, row) in components.iter_mut().enumerate() {
-        for (j, entry) in row.iter_mut().enumerate() {
-            *entry *= two * mu;
-            if i == j {
-                *entry += lambda * volumetric;
-            }
+    let mut components = [[Stress::from_base(<T as NumericElement>::ZERO); D]; D];
+    for (i, row) in strain.tensor().components().iter().enumerate() {
+        for (j, entry) in row.iter().enumerate() {
+            // `entry * (two * mu)`, with `mu * two` the same product: IEEE-754
+            // multiplication of finite values is commutative, and `two` is an
+            // exact small integer.
+            let shear: Pressure<T> = (*entry) * (mu * two);
+            let pressure = if i == j {
+                let volumetric_term: Pressure<T> = lambda * volumetric;
+                shear + volumetric_term
+            } else {
+                shear
+            };
+            components[i][j] = Stress::from_base(pressure.into_base());
         }
     }
 

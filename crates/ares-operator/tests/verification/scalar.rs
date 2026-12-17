@@ -28,7 +28,11 @@
 //! any resolution. Its bound at `f32` follows from the threshold the solve met,
 //! derived at `energy_imbalance_bound`.
 
-use ares::{PrescribedDisplacement, SimplexMesh, TractionBoundary, TractionFacet};
+use aequitas::systems::si::quantities::{Force, Length, Stress};
+use ares::{
+    Component, ForcePerArea, NodeIndex, PrescribedDisplacement, SimplexMesh, TractionBoundary,
+    TractionFacet,
+};
 
 use super::balance::energy_imbalance_bound;
 use super::mesh::{Grid, l2_norm, moduli, solve};
@@ -45,34 +49,53 @@ fn the_manufactured_solution_is_recovered_at_f32() {
     let pi = core::f32::consts::PI;
 
     let grid = Grid::new(1.0, 1.0, 12, 12);
-    let nodes: Vec<[f32; 2]> = grid
+    let nodes: Vec<[Length<f32>; 2]> = grid
         .nodes
         .iter()
-        .map(|p| [p[0] as f32, p[1] as f32])
+        .map(|p| {
+            [
+                Length::from_base(p[0] as f32),
+                Length::from_base(p[1] as f32),
+            ]
+        })
         .collect();
     let mesh = SimplexMesh::try_new(&nodes, &grid.cells).expect("valid grid");
 
     let mut prescribed = Vec::new();
     for node in grid.boundary_nodes() {
-        prescribed.push(PrescribedDisplacement::new(node, 0, 0.0_f32));
-        prescribed.push(PrescribedDisplacement::new(node, 1, 0.0_f32));
+        prescribed.push(PrescribedDisplacement::new(
+            NodeIndex::new(node),
+            Component::new(0),
+            Length::from_base(0.0_f32),
+        ));
+        prescribed.push(PrescribedDisplacement::new(
+            NodeIndex::new(node),
+            Component::new(1),
+            Length::from_base(0.0_f32),
+        ));
     }
 
-    let mut body = vec![0.0_f32; nodes.len() * 2];
+    let mut body = vec![ForcePerArea::from_base(0.0_f32); nodes.len() * 2];
     let mut truth = vec![0.0_f32; nodes.len() * 2];
     for (node, position) in nodes.iter().enumerate() {
+        let position = [position[0].into_base(), position[1].into_base()];
         let f = (pi * position[0]).sin() * (pi * position[1]).sin();
         let cc = (pi * position[0]).cos() * (pi * position[1]).cos();
         let pi2 = pi * pi;
         let (l, m) = (lambda as f32, mu as f32);
-        body[node * 2] = pi2 * ((l + 3.0 * m) * amplitude[0] * f - (l + m) * amplitude[1] * cc);
-        body[node * 2 + 1] = pi2 * ((l + 3.0 * m) * amplitude[1] * f - (l + m) * amplitude[0] * cc);
+        body[node * 2] = ForcePerArea::from_base(
+            pi2 * ((l + 3.0 * m) * amplitude[0] * f - (l + m) * amplitude[1] * cc),
+        );
+        body[node * 2 + 1] = ForcePerArea::from_base(
+            pi2 * ((l + 3.0 * m) * amplitude[1] * f - (l + m) * amplitude[0] * cc),
+        );
         truth[node * 2] = amplitude[0] * f;
         truth[node * 2 + 1] = amplitude[1] * f;
     }
-    let mut external = vec![0.0_f32; nodes.len() * 2];
+    let mut external = vec![Force::from_base(0.0_f32); nodes.len() * 2];
     mesh.add_body_force(&body, &mut external)
         .expect("well-shaped");
+    let external: Vec<f32> = external.into_iter().map(Force::into_base).collect();
 
     let computed = solve(&mesh, moduli::<f32>(YOUNG, POISSON), &prescribed, &external).0;
 
@@ -94,10 +117,15 @@ fn strain_energy_equals_external_work_at_f32() {
     // to f32 unchanged except for the bound, which follows the scalar's
     // precision rather than being relaxed by hand.
     let grid = Grid::new(2.0, 1.0, 6, 3);
-    let nodes: Vec<[f32; 2]> = grid
+    let nodes: Vec<[Length<f32>; 2]> = grid
         .nodes
         .iter()
-        .map(|p| [p[0] as f32, p[1] as f32])
+        .map(|p| {
+            [
+                Length::from_base(p[0] as f32),
+                Length::from_base(p[1] as f32),
+            ]
+        })
         .collect();
     let mesh = SimplexMesh::try_new(&nodes, &grid.cells).expect("valid grid");
     let material = moduli::<f32>(200e9, 0.3);
@@ -105,8 +133,16 @@ fn strain_energy_equals_external_work_at_f32() {
     let mut prescribed = Vec::new();
     for row in 0..=grid.rows {
         let node = grid.node_index(0, row);
-        prescribed.push(PrescribedDisplacement::new(node, 0, 0.0_f32));
-        prescribed.push(PrescribedDisplacement::new(node, 1, 0.0_f32));
+        prescribed.push(PrescribedDisplacement::new(
+            NodeIndex::new(node),
+            Component::new(0),
+            Length::from_base(0.0_f32),
+        ));
+        prescribed.push(PrescribedDisplacement::new(
+            NodeIndex::new(node),
+            Component::new(1),
+            Length::from_base(0.0_f32),
+        ));
     }
 
     let mut facets = Vec::new();
@@ -116,20 +152,27 @@ fn strain_energy_equals_external_work_at_f32() {
                 grid.node_index(grid.columns, row),
                 grid.node_index(grid.columns, row + 1),
             ],
-            [4.0e6_f32, 1.5e6],
+            [Stress::from_base(4.0e6_f32), Stress::from_base(1.5e6)],
         ));
     }
     let boundary = TractionBoundary::try_new(&facets, &nodes).expect("valid facets");
-    let mut external = vec![0.0_f32; nodes.len() * 2];
+    let mut external = vec![Force::from_base(0.0_f32); nodes.len() * 2];
     boundary
         .add_consistent_loads(&mut external)
         .expect("well-shaped");
+    let external: Vec<f32> = external.into_iter().map(Force::into_base).collect();
 
     let (displacement, threshold) = solve(&mesh, material, &prescribed, &external);
 
-    let mut internal = vec![0.0_f32; nodes.len() * 2];
-    mesh.internal_forces(&material, &displacement, &mut internal)
+    let typed: Vec<Length<f32>> = displacement
+        .iter()
+        .copied()
+        .map(Length::from_base)
+        .collect();
+    let mut internal = vec![Force::from_base(0.0_f32); nodes.len() * 2];
+    mesh.internal_forces(&material, &typed, &mut internal)
         .expect("well-shaped");
+    let internal: Vec<f32> = internal.into_iter().map(Force::into_base).collect();
     let constrained: Vec<usize> = prescribed
         .iter()
         .map(PrescribedDisplacement::degree_of_freedom::<2>)

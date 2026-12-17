@@ -31,7 +31,10 @@
 //! the total must fall as `O(h^2)`, and that is a statement about the method
 //! rather than about the mesh that happened to be chosen.
 
-use ares::{PrescribedDisplacement, SimplexMesh, TractionBoundary, TractionFacet};
+use aequitas::systems::si::quantities::{Force, Length, Stress};
+use ares::{
+    Component, NodeIndex, PrescribedDisplacement, SimplexMesh, TractionBoundary, TractionFacet,
+};
 
 use super::mesh::{moduli, solve};
 
@@ -108,7 +111,12 @@ impl Annulus {
 
 /// Solve the quarter cylinder and return the displacement field.
 fn solve_field(annulus: &Annulus) -> Vec<f64> {
-    let mesh = SimplexMesh::try_new(&annulus.nodes, &annulus.cells).expect("valid annulus");
+    let nodes: Vec<[Length<f64>; 2]> = annulus
+        .nodes
+        .iter()
+        .map(|point| point.map(Length::from_base))
+        .collect();
+    let mesh = SimplexMesh::try_new(&nodes, &annulus.cells).expect("valid annulus");
 
     // Symmetry. The theta = 0 cut lies on the x-axis and cannot move in y; the
     // theta = pi/2 cut lies on the y-axis and cannot move in x. Together they
@@ -122,7 +130,13 @@ fn solve_field(annulus: &Annulus) -> Vec<f64> {
     constrained.sort_unstable_by_key(|(dof, _)| *dof);
     let prescribed: Vec<PrescribedDisplacement<f64>> = constrained
         .into_iter()
-        .map(|(dof, value)| PrescribedDisplacement::new(dof / 2, dof % 2, value))
+        .map(|(dof, value)| {
+            PrescribedDisplacement::new(
+                NodeIndex::new(dof / 2),
+                Component::new(dof % 2),
+                Length::from_base(value),
+            )
+        })
         .collect();
 
     // Internal pressure. The solid's outward normal at r = a points toward the
@@ -138,14 +152,18 @@ fn solve_field(annulus: &Annulus) -> Vec<f64> {
         let outward = [midpoint[0] / length, midpoint[1] / length];
         facets.push(TractionFacet::new(
             [first, second],
-            [PRESSURE * outward[0], PRESSURE * outward[1]],
+            [
+                Stress::from_base(PRESSURE * outward[0]),
+                Stress::from_base(PRESSURE * outward[1]),
+            ],
         ));
     }
-    let boundary = TractionBoundary::try_new(&facets, &annulus.nodes).expect("valid facets");
-    let mut external = vec![0.0_f64; annulus.degrees_of_freedom()];
+    let boundary = TractionBoundary::try_new(&facets, &nodes).expect("valid facets");
+    let mut external = vec![Force::from_base(0.0); annulus.degrees_of_freedom()];
     boundary
         .add_consistent_loads(&mut external)
         .expect("well-shaped");
+    let external: Vec<f64> = external.into_iter().map(Force::into_base).collect();
 
     solve(&mesh, moduli(YOUNG, POISSON), &prescribed, &external).0
 }

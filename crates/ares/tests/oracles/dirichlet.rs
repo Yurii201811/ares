@@ -10,7 +10,11 @@
 //! common case and the one where the omission is undetectable.
 
 use super::support::{moduli, square_patch};
-use ares::{DirichletConditions, InvalidConditions, PrescribedDisplacement, SimplexMesh};
+use aequitas::systems::si::quantities::{Force, Length};
+use ares::{
+    Component, DirichletConditions, InvalidConditions, NodeIndex, PrescribedDisplacement,
+    SimplexMesh,
+};
 
 // ---------------------------------------------------------------------------
 // Dirichlet: validation
@@ -18,7 +22,11 @@ use ares::{DirichletConditions, InvalidConditions, PrescribedDisplacement, Simpl
 
 #[test]
 fn dirichlet_conditions_are_validated_against_the_mesh() {
-    let out_of_range = [PrescribedDisplacement::new(9, 0, 0.0_f64)];
+    let out_of_range = [PrescribedDisplacement::new(
+        NodeIndex::new(9),
+        Component::new(0),
+        Length::from_base(0.0_f64),
+    )];
     assert_eq!(
         DirichletConditions::<f64, 2>::try_new(&out_of_range, 5)
             .expect_err("node 9 is beyond the mesh"),
@@ -29,7 +37,11 @@ fn dirichlet_conditions_are_validated_against_the_mesh() {
         }
     );
 
-    let bad_component = [PrescribedDisplacement::new(0, 2, 0.0_f64)];
+    let bad_component = [PrescribedDisplacement::new(
+        NodeIndex::new(0),
+        Component::new(2),
+        Length::from_base(0.0_f64),
+    )];
     assert_eq!(
         DirichletConditions::<f64, 2>::try_new(&bad_component, 5)
             .expect_err("component 2 does not exist in 2-D"),
@@ -46,8 +58,12 @@ fn duplicate_and_unordered_conditions_are_rejected() {
     // A duplicated degree of freedom would resolve by whichever condition the
     // caller listed last — a silent dependence on input order.
     let duplicated = [
-        PrescribedDisplacement::new(1, 0, 0.0_f64),
-        PrescribedDisplacement::new(1, 0, 5.0),
+        PrescribedDisplacement::new(
+            NodeIndex::new(1),
+            Component::new(0),
+            Length::from_base(0.0_f64),
+        ),
+        PrescribedDisplacement::new(NodeIndex::new(1), Component::new(0), Length::from_base(5.0)),
     ];
     assert_eq!(
         DirichletConditions::<f64, 2>::try_new(&duplicated, 5)
@@ -60,8 +76,12 @@ fn duplicate_and_unordered_conditions_are_rejected() {
     );
 
     let unordered = [
-        PrescribedDisplacement::new(2, 0, 0.0_f64),
-        PrescribedDisplacement::new(1, 0, 0.0),
+        PrescribedDisplacement::new(
+            NodeIndex::new(2),
+            Component::new(0),
+            Length::from_base(0.0_f64),
+        ),
+        PrescribedDisplacement::new(NodeIndex::new(1), Component::new(0), Length::from_base(0.0)),
     ];
     assert_eq!(
         DirichletConditions::<f64, 2>::try_new(&unordered, 5).expect_err("the conditions descend"),
@@ -80,10 +100,18 @@ fn duplicate_and_unordered_conditions_are_rejected() {
 /// Fix both components of nodes 0 and 3, with node 3 prescribed non-zero.
 fn conditions() -> [PrescribedDisplacement<f64>; 4] {
     [
-        PrescribedDisplacement::new(0, 0, 0.0),
-        PrescribedDisplacement::new(0, 1, 0.0),
-        PrescribedDisplacement::new(3, 0, 2.5e-4),
-        PrescribedDisplacement::new(3, 1, -1.1e-4),
+        PrescribedDisplacement::new(NodeIndex::new(0), Component::new(0), Length::from_base(0.0)),
+        PrescribedDisplacement::new(NodeIndex::new(0), Component::new(1), Length::from_base(0.0)),
+        PrescribedDisplacement::new(
+            NodeIndex::new(3),
+            Component::new(0),
+            Length::from_base(2.5e-4),
+        ),
+        PrescribedDisplacement::new(
+            NodeIndex::new(3),
+            Component::new(1),
+            Length::from_base(-1.1e-4),
+        ),
     ]
 }
 
@@ -98,18 +126,28 @@ fn the_constrained_operator_is_symmetric() {
     let bc = DirichletConditions::try_new(&prescribed, mesh.node_count()).expect("valid");
     let m = moduli::<f64>(200e9, 0.3);
 
-    let u: [f64; 10] = core::array::from_fn(|i| 1e-4 * ((i * 7 % 5) as f64 - 2.0));
-    let v: [f64; 10] = core::array::from_fn(|i| 1e-4 * ((i * 3 % 7) as f64 - 3.0));
-    let mut au = [0.0_f64; 10];
-    let mut av = [0.0_f64; 10];
-    let mut scratch = [0.0_f64; 10];
+    let u: [Length<f64>; 10] =
+        core::array::from_fn(|i| Length::from_base(1e-4 * ((i * 7 % 5) as f64 - 2.0)));
+    let v: [Length<f64>; 10] =
+        core::array::from_fn(|i| Length::from_base(1e-4 * ((i * 3 % 7) as f64 - 3.0)));
+    let mut au = [Force::from_base(0.0); 10];
+    let mut av = [Force::from_base(0.0); 10];
+    let mut scratch = [Length::from_base(0.0); 10];
     mesh.constrained_action(&m, &bc, &u, &mut au, &mut scratch)
         .expect("well-shaped");
     mesh.constrained_action(&m, &bc, &v, &mut av, &mut scratch)
         .expect("well-shaped");
 
-    let left: f64 = v.iter().zip(au.iter()).map(|(a, b)| a * b).sum();
-    let right: f64 = u.iter().zip(av.iter()).map(|(a, b)| a * b).sum();
+    let left: f64 = v
+        .iter()
+        .zip(au.iter())
+        .map(|(a, b)| a.into_base() * b.into_base())
+        .sum();
+    let right: f64 = u
+        .iter()
+        .zip(av.iter())
+        .map(|(a, b)| a.into_base() * b.into_base())
+        .sum();
     let scale = left.abs().max(right.abs());
     assert!(
         (left - right).abs() <= scale * f64::EPSILON * 64.0,
@@ -128,16 +166,16 @@ fn the_constrained_operator_is_positive_definite() {
     let prescribed = conditions();
     let bc = DirichletConditions::try_new(&prescribed, mesh.node_count()).expect("valid");
     let m = moduli::<f64>(200e9, 0.3);
-    let mut scratch = [0.0_f64; 10];
+    let mut scratch = [Length::from_base(0.0); 10];
 
-    let translation = [1e-4_f64, 2e-4].repeat(5);
-    let mut image = [0.0_f64; 10];
+    let translation = [Length::from_base(1e-4_f64), Length::from_base(2e-4)].repeat(5);
+    let mut image = [Force::from_base(0.0); 10];
     mesh.constrained_action(&m, &bc, &translation, &mut image, &mut scratch)
         .expect("well-shaped");
     let energy: f64 = translation
         .iter()
         .zip(image.iter())
-        .map(|(a, b)| a * b)
+        .map(|(a, b)| a.into_base() * b.into_base())
         .sum();
     assert!(
         energy > 0.0,
@@ -156,15 +194,19 @@ fn the_constrained_operator_leaves_identity_rows() {
     let bc = DirichletConditions::try_new(&prescribed, mesh.node_count()).expect("valid");
     let m = moduli::<f64>(200e9, 0.3);
 
-    let u: [f64; 10] = core::array::from_fn(|i| 1e-4 * (i as f64 + 1.0));
-    let mut image = [0.0_f64; 10];
-    let mut scratch = [0.0_f64; 10];
+    let u: [Length<f64>; 10] = core::array::from_fn(|i| Length::from_base(1e-4 * (i as f64 + 1.0)));
+    let mut image = [Force::from_base(0.0); 10];
+    let mut scratch = [Length::from_base(0.0); 10];
     mesh.constrained_action(&m, &bc, &u, &mut image, &mut scratch)
         .expect("well-shaped");
 
     for condition in &prescribed {
         let dof = condition.degree_of_freedom::<2>();
-        assert_eq!(image[dof], u[dof], "row {dof} is not an identity row");
+        assert_eq!(
+            image[dof].into_base(),
+            u[dof].into_base(),
+            "row {dof} is not an identity row"
+        );
     }
 }
 
@@ -175,10 +217,10 @@ fn the_constrained_operator_does_not_modify_its_input() {
     let prescribed = conditions();
     let bc = DirichletConditions::try_new(&prescribed, mesh.node_count()).expect("valid");
 
-    let u: [f64; 10] = core::array::from_fn(|i| 1e-4 * (i as f64 + 1.0));
+    let u: [Length<f64>; 10] = core::array::from_fn(|i| Length::from_base(1e-4 * (i as f64 + 1.0)));
     let before = u;
-    let mut image = [0.0_f64; 10];
-    let mut scratch = [0.0_f64; 10];
+    let mut image = [Force::from_base(0.0); 10];
+    let mut scratch = [Length::from_base(0.0); 10];
     mesh.constrained_action(
         &moduli::<f64>(200e9, 0.3),
         &bc,
@@ -199,9 +241,9 @@ fn the_constrained_load_carries_the_prescribed_displacement() {
     let prescribed = conditions();
     let bc = DirichletConditions::try_new(&prescribed, mesh.node_count()).expect("valid");
 
-    let external = [0.0_f64; 10];
-    let mut load = [0.0_f64; 10];
-    let mut scratch = [0.0_f64; 10];
+    let external = [Force::from_base(0.0); 10];
+    let mut load = [Force::from_base(0.0); 10];
+    let mut scratch = [Length::from_base(0.0); 10];
     mesh.constrained_load(
         &moduli::<f64>(200e9, 0.3),
         &bc,
@@ -213,8 +255,8 @@ fn the_constrained_load_carries_the_prescribed_displacement() {
 
     for condition in &prescribed {
         assert_eq!(
-            load[condition.degree_of_freedom::<2>()],
-            *condition.value(),
+            load[condition.degree_of_freedom::<2>()].into_base(),
+            condition.value().into_base(),
             "the load does not carry the prescribed value"
         );
     }
@@ -229,23 +271,27 @@ fn a_non_zero_prescribed_displacement_reaches_the_free_rows() {
     let (nodes, cells, _) = square_patch();
     let mesh = SimplexMesh::try_new(&nodes, &cells).expect("valid patch");
     let m = moduli::<f64>(200e9, 0.3);
-    let external = [0.0_f64; 10];
-    let mut scratch = [0.0_f64; 10];
+    let external = [Force::from_base(0.0); 10];
+    let mut scratch = [Length::from_base(0.0); 10];
 
     let moved = conditions();
     let bc = DirichletConditions::try_new(&moved, mesh.node_count()).expect("valid");
-    let mut load = [0.0_f64; 10];
+    let mut load = [Force::from_base(0.0); 10];
     mesh.constrained_load(&m, &bc, &external, &mut load, &mut scratch)
         .expect("well-shaped");
 
     let held = [
-        PrescribedDisplacement::new(0, 0, 0.0_f64),
-        PrescribedDisplacement::new(0, 1, 0.0),
-        PrescribedDisplacement::new(3, 0, 0.0),
-        PrescribedDisplacement::new(3, 1, 0.0),
+        PrescribedDisplacement::new(
+            NodeIndex::new(0),
+            Component::new(0),
+            Length::from_base(0.0_f64),
+        ),
+        PrescribedDisplacement::new(NodeIndex::new(0), Component::new(1), Length::from_base(0.0)),
+        PrescribedDisplacement::new(NodeIndex::new(3), Component::new(0), Length::from_base(0.0)),
+        PrescribedDisplacement::new(NodeIndex::new(3), Component::new(1), Length::from_base(0.0)),
     ];
     let zeroed = DirichletConditions::try_new(&held, mesh.node_count()).expect("valid");
-    let mut zero_load = [0.0_f64; 10];
+    let mut zero_load = [Force::from_base(0.0); 10];
     mesh.constrained_load(&m, &zeroed, &external, &mut zero_load, &mut scratch)
         .expect("well-shaped");
 
@@ -256,7 +302,7 @@ fn a_non_zero_prescribed_displacement_reaches_the_free_rows() {
         .collect();
     let difference: f64 = free
         .iter()
-        .map(|dof| (load[*dof] - zero_load[*dof]).abs())
+        .map(|dof| (load[*dof].into_base() - zero_load[*dof].into_base()).abs())
         .fold(0.0, f64::max);
     assert!(
         difference > 0.0,
@@ -267,7 +313,7 @@ fn a_non_zero_prescribed_displacement_reaches_the_free_rows() {
     // And the zero case must itself be zero, confirming the difference above
     // comes from the prescription rather than from noise in both.
     for dof in &free {
-        assert_eq!(zero_load[*dof], 0.0);
+        assert_eq!(zero_load[*dof].into_base(), 0.0);
     }
 }
 
@@ -279,15 +325,27 @@ fn misshaped_buffers_are_rejected_by_the_constrained_operator() {
     let bc = DirichletConditions::try_new(&prescribed, mesh.node_count()).expect("valid");
     let m = moduli::<f64>(200e9, 0.3);
 
-    let mut image = [0.0_f64; 10];
-    let mut short = [0.0_f64; 4];
+    let mut image = [Force::from_base(0.0); 10];
+    let mut short = [Length::from_base(0.0); 4];
     assert!(
-        mesh.constrained_action(&m, &bc, &[0.0; 10], &mut image, &mut short)
-            .is_err()
+        mesh.constrained_action(
+            &m,
+            &bc,
+            &[Length::from_base(0.0); 10],
+            &mut image,
+            &mut short
+        )
+        .is_err()
     );
-    let mut scratch = [0.0_f64; 10];
+    let mut scratch = [Length::from_base(0.0); 10];
     assert!(
-        mesh.constrained_action(&m, &bc, &[0.0; 6], &mut image, &mut scratch)
-            .is_err()
+        mesh.constrained_action(
+            &m,
+            &bc,
+            &[Length::from_base(0.0); 6],
+            &mut image,
+            &mut scratch
+        )
+        .is_err()
     );
 }

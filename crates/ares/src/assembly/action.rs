@@ -1,3 +1,4 @@
+use aequitas::systems::si::quantities::{Force, Length};
 use eunomia::{NumericElement, RealField};
 use proteus::IsotropicModuli;
 
@@ -9,9 +10,26 @@ impl<T: RealField, const D: usize, const N: usize> SimplexMesh<'_, T, D, N> {
     /// Assemble the internal force vector `f = K u` over the whole mesh.
     ///
     /// `displacements` and `forces` are flat, `D` components per node, in node
-    /// order: degree of freedom `node * D + component`. `forces` is written,
-    /// not accumulated into — this is an assignment, so any prior contents are
-    /// overwritten.
+    /// order: degree of freedom `node * D + component`. A displacement slice
+    /// is [`Length`]; a force slice is [`Force`]. Passing one where the other
+    /// belongs fails to compile.
+    ///
+    /// ```compile_fail
+    /// use aequitas::systems::si::quantities::{Force, Length};
+    /// use ares::SimplexMesh;
+    /// use proteus::IsotropicModuli;
+    /// fn swap(
+    ///     mesh: &SimplexMesh<f64, 2, 3>,
+    ///     moduli: &IsotropicModuli<f64>,
+    ///     forces: &[Force<f64>],
+    ///     displacements: &mut [Length<f64>],
+    /// ) {
+    ///     let _ = mesh.internal_forces(moduli, forces, displacements);
+    /// }
+    /// ```
+    ///
+    /// `forces` is written, not accumulated into — this is an assignment, so
+    /// any prior contents are overwritten.
     ///
     /// # Why a force vector rather than a stiffness matrix
     ///
@@ -44,8 +62,8 @@ impl<T: RealField, const D: usize, const N: usize> SimplexMesh<'_, T, D, N> {
     pub fn internal_forces(
         &self,
         moduli: &IsotropicModuli<T>,
-        displacements: &[T],
-        forces: &mut [T],
+        displacements: &[Length<T>],
+        forces: &mut [Force<T>],
     ) -> Result<(), MisshapedField> {
         let expected = self.degrees_of_freedom();
         if displacements.len() != expected {
@@ -66,11 +84,11 @@ impl<T: RealField, const D: usize, const N: usize> SimplexMesh<'_, T, D, N> {
         let (nodal_displacements, _) = displacements.as_chunks::<D>();
         let (nodal_forces, _) = forces.as_chunks_mut::<D>();
         for slot in nodal_forces.iter_mut().flat_map(|f| f.iter_mut()) {
-            *slot = <T as NumericElement>::ZERO;
+            *slot = Force::from_base(<T as NumericElement>::ZERO);
         }
 
-        let mut cell_displacements = [[<T as NumericElement>::ZERO; D]; N];
-        let mut cell_forces = [[<T as NumericElement>::ZERO; D]; N];
+        let mut cell_displacements = [[Length::from_base(<T as NumericElement>::ZERO); D]; N];
+        let mut cell_forces = [[Force::from_base(<T as NumericElement>::ZERO); D]; N];
         for connectivity in self.cells() {
             let coordinates = self.gather(connectivity);
             for (slot, node) in cell_displacements.iter_mut().zip(connectivity.iter()) {
@@ -119,7 +137,7 @@ impl<T: RealField, const D: usize, const N: usize> SimplexMesh<'_, T, D, N> {
     /// [`internal_forces`](SimplexMesh::internal_forces).
     pub fn cell_strains<'field>(
         &'field self,
-        displacements: &'field [T],
+        displacements: &'field [Length<T>],
     ) -> Result<impl Iterator<Item = SmallStrain<T, D>> + 'field, MisshapedField> {
         let expected = self.degrees_of_freedom();
         if displacements.len() != expected {
@@ -131,7 +149,7 @@ impl<T: RealField, const D: usize, const N: usize> SimplexMesh<'_, T, D, N> {
         let (nodal, _) = displacements.as_chunks::<D>();
         Ok(self.cells().iter().map(move |connectivity| {
             let coordinates = self.gather(connectivity);
-            let mut cell_displacements = [[<T as NumericElement>::ZERO; D]; N];
+            let mut cell_displacements = [[Length::from_base(<T as NumericElement>::ZERO); D]; N];
             for (slot, node) in cell_displacements.iter_mut().zip(connectivity.iter()) {
                 *slot = nodal[*node];
             }

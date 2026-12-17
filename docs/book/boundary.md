@@ -17,18 +17,25 @@ looks like a modelling choice rather than an error.
 
 ```rust
 # extern crate ares;
+# extern crate aequitas;
+use aequitas::systems::si::quantities::{Force, Length, Stress};
 use ares::{TractionBoundary, TractionFacet};
 
 // A unit square; pull its right-hand edge outward at 1 MPa.
-let nodes = [[0.0_f64, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
-let facets = [TractionFacet::new([1, 2], [1.0e6_f64, 0.0])];
+let z = Length::from_base(0.0);
+let o = Length::from_base(1.0);
+let nodes = [[z, z], [o, z], [o, o], [z, o]];
+let facets = [TractionFacet::new(
+    [1, 2],
+    [Stress::from_base(1.0e6), Stress::from_base(0.0)],
+)];
 let boundary = TractionBoundary::try_new(&facets, &nodes).expect("a valid facet");
 
-let mut loads = [0.0_f64; 8];
+let mut loads = [Force::from_base(0.0); 8];
 boundary.add_consistent_loads(&mut loads).expect("well-shaped");
 
 // The resultant is traction times edge length, split between the two nodes.
-let total: f64 = (0..4).map(|n| loads[n * 2]).sum();
+let total: f64 = (0..4).map(|n| *loads[n * 2].as_base()).sum();
 assert!((total - 1.0e6).abs() < 1.0);
 ```
 
@@ -72,13 +79,15 @@ dimensions rather than a match on `D`.
 
 ```rust
 # extern crate ares;
-use ares::{DirichletConditions, PrescribedDisplacement};
+# extern crate aequitas;
+use aequitas::systems::si::quantities::Length;
+use ares::{Component, DirichletConditions, NodeIndex, PrescribedDisplacement};
 
 // Hold node 0 in both directions; stretch node 1 along x.
 let prescribed = [
-    PrescribedDisplacement::new(0, 0, 0.0_f64),
-    PrescribedDisplacement::new(0, 1, 0.0),
-    PrescribedDisplacement::new(1, 0, 2.5e-4),
+    PrescribedDisplacement::new(NodeIndex::new(0), Component::new(0), Length::from_base(0.0)),
+    PrescribedDisplacement::new(NodeIndex::new(0), Component::new(1), Length::from_base(0.0)),
+    PrescribedDisplacement::new(NodeIndex::new(1), Component::new(0), Length::from_base(2.5e-4)),
 ];
 let conditions = DirichletConditions::<f64, 2>::try_new(&prescribed, 4)
     .expect("valid against a four-node mesh");

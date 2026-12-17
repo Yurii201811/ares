@@ -1,4 +1,7 @@
+use aequitas::systems::si::quantities::{Length, ReciprocalLength};
 use eunomia::{NumericElement, RealField};
+
+use crate::measure::{self, CellContent, Dim};
 
 /// A linear simplex element: `D + 1` nodes in `D` dimensions.
 ///
@@ -23,8 +26,11 @@ use eunomia::{NumericElement, RealField};
 /// ```
 /// use ares::Simplex;
 /// // `D = 2` and `N = 3` both come from the argument's type.
-/// let triangle = Simplex::new(&[[0.0_f64, 0.0], [1.0, 0.0], [0.0, 1.0]]);
-/// assert_eq!(triangle.signed_measure(), 0.5);
+/// use aequitas::systems::si::quantities::Length;
+/// let z = Length::from_base(0.0);
+/// let nodes = [[z, z], [Length::from_base(1.0), z], [z, Length::from_base(1.0)]];
+/// let triangle = Simplex::new(&nodes);
+/// assert_eq!(triangle.signed_measure().into_base(), 0.5);
 /// ```
 ///
 /// A mismatched pair is not a runtime error but a compilation failure — the
@@ -33,7 +39,10 @@ use eunomia::{NumericElement, RealField};
 /// ```compile_fail
 /// use ares::Simplex;
 /// // Four nodes in 2-D: `N = 4`, `D + 1 = 3`. The `const` block rejects it.
-/// let bad = Simplex::new(&[[0.0_f64, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]);
+/// use aequitas::systems::si::quantities::Length;
+/// let z = Length::from_base(0.0);
+/// let o = Length::from_base(1.0);
+/// let bad = Simplex::new(&[[z, z], [o, z], [z, o], [o, o]]);
 /// let _ = bad.signed_measure();
 /// ```
 ///
@@ -47,7 +56,9 @@ use eunomia::{NumericElement, RealField};
 /// would add a rule whose error term is identically zero.
 #[derive(Clone, Copy, Debug)]
 pub struct Simplex<'nodes, T, const D: usize, const N: usize> {
-    nodes: &'nodes [[T; D]; N],
+    // TODO(aequitas#212): these are positions. `Length` is the displacement
+    // quantity, the closest affine stand-in aequitas 0.11 ships.
+    nodes: &'nodes [[Length<T>; D]; N],
 }
 
 impl<'nodes, T: RealField, const D: usize, const N: usize> Simplex<'nodes, T, D, N> {
@@ -58,14 +69,14 @@ impl<'nodes, T: RealField, const D: usize, const N: usize> Simplex<'nodes, T, D,
     /// Does not panic at runtime. The `const` block fails compilation when
     /// `N != D + 1`, so an ill-shaped instantiation never links.
     #[must_use]
-    pub fn new(nodes: &'nodes [[T; D]; N]) -> Self {
+    pub fn new(nodes: &'nodes [[Length<T>; D]; N]) -> Self {
         const { assert!(N == D + 1, "a simplex in D dimensions has D + 1 nodes") }
         Self { nodes }
     }
 
     /// The element's node coordinates.
     #[must_use]
-    pub const fn nodes(&self) -> &'nodes [[T; D]; N] {
+    pub const fn nodes(&self) -> &'nodes [[Length<T>; D]; N] {
         self.nodes
     }
 
@@ -75,21 +86,37 @@ impl<'nodes, T: RealField, const D: usize, const N: usize> Simplex<'nodes, T, D,
     /// costs more than copying it.
     fn edge_matrix(self) -> [[T; D]; D] {
         let mut jacobian = [[<T as NumericElement>::ZERO; D]; D];
+        let origin = measure::bases(&self.nodes[0]);
         // `N == D + 1`, so skipping node 0 leaves exactly `D` columns.
         for (column, node) in self.nodes.iter().skip(1).enumerate() {
+            let coordinates = measure::bases(node);
             for (row, target) in jacobian.iter_mut().enumerate() {
-                target[column] = node[row] - self.nodes[0][row];
+                target[column] = coordinates[row] - origin[row];
             }
         }
         jacobian
     }
 
-    /// Signed measure: area in 2-D, volume in 3-D.
+    /// Signed cell content: area in 2-D, volume in 3-D.
     ///
     /// `det(J) / D!`. The sign follows node ordering, so a negative measure
-    /// means the element is inverted rather than merely small.
+    /// means the element is inverted rather than merely small. The base value
+    /// is [`signed_measure_base`](Self::signed_measure_base).
     #[must_use]
-    pub fn signed_measure(&self) -> T {
+    pub fn signed_measure(&self) -> <Dim<D> as CellContent<T>>::Measure
+    where
+        Dim<D>: CellContent<T>,
+    {
+        <Dim<D> as CellContent<T>>::from_base(self.signed_measure_base())
+    }
+
+    /// Signed measure as a base-unit scalar.
+    ///
+    /// The stiffness kernel multiplies by this value. Wrapping it per element
+    /// and unwrapping it again would be a per-element retag of one scalar; the
+    /// public [`signed_measure`](Self::signed_measure) is that retag.
+    #[must_use]
+    pub(crate) fn signed_measure_base(self) -> T {
         let mut factorial = <T as NumericElement>::ONE;
         let mut term = <T as NumericElement>::ONE;
         for _ in 1..=D {
@@ -126,7 +153,21 @@ impl<'nodes, T: RealField, const D: usize, const N: usize> Simplex<'nodes, T, D,
     /// collapsed element has no well-defined gradient, and returning
     /// infinities would push a plausible-looking `NaN` into the assembled
     /// system, where it is far harder to attribute.
-    pub fn shape_gradients(&self) -> Result<[[T; D]; N], DegenerateElement> {
+    pub fn shape_gradients(&self) -> Result<[[ReciprocalLength<T>; D]; N], DegenerateElement> {
+        let raw = self.shape_gradients_base()?;
+        let mut out = [[ReciprocalLength::from_base(<T as NumericElement>::ZERO); D]; N];
+        for (slot, row) in out.iter_mut().zip(raw.iter()) {
+            *slot = core::array::from_fn(|component| ReciprocalLength::from_base(row[component]));
+        }
+        Ok(out)
+    }
+
+    /// Shape gradients as base-unit reciprocal lengths.
+    ///
+    /// [`stiffness_action`](super::stiffness_action) consumes this directly.
+    /// The public [`shape_gradients`](Self::shape_gradients) retags the same
+    /// values.
+    pub(crate) fn shape_gradients_base(self) -> Result<[[T; D]; N], DegenerateElement> {
         // grad N_i for i in 1..=D are the rows of J^{-1}; solving J^T G = I
         // gives them directly.
         let inverse = invert(&self.edge_matrix()).ok_or(DegenerateElement)?;

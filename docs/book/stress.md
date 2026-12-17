@@ -33,11 +33,13 @@ strength.
 ```rust
 # extern crate ares;
 # extern crate aequitas;
+use aequitas::systems::si::quantities::Stress;
 use ares::{CauchyStress, SymmetricTensor};
-use aequitas::systems::si::quantities::Pressure;
 
 // Uniaxial tension: pulling along x with nothing else.
-let tensor = SymmetricTensor::<f64, 2>::from_symmetrised(&[[200.0e6, 0.0], [0.0, 0.0]]);
+let tension = Stress::from_base(200.0e6);
+let zero = Stress::from_base(0.0);
+let tensor = SymmetricTensor::<Stress<f64>, 2>::from_symmetrised(&[[tension, zero], [zero, zero]]);
 let stress = CauchyStress::from_tensor(tensor);
 assert_eq!(*stress.mean_stress().as_base(), 100.0e6);
 ```
@@ -79,7 +81,10 @@ let moduli = IsotropicModuli::from_young_poisson(
     Dimensionless::from_base(0.3),
 ).expect("a physically admissible material");
 
-let strain = SmallStrain::<f64, 2>::from_displacement_gradient(&[[1.0e-3, 0.0], [0.0, 0.0]]);
+let strain = SmallStrain::<f64, 2>::from_displacement_gradient(&[
+    [Dimensionless::from_base(1.0e-3), Dimensionless::from_base(0.0)],
+    [Dimensionless::from_base(0.0), Dimensionless::from_base(0.0)],
+]);
 let stress = isotropic_hooke(&moduli, &strain);
 // Uniaxial strain, not uniaxial stress: the lateral direction is held, so it
 // carries stress too. That is the plane-strain condition of chapter 3.
@@ -112,8 +117,9 @@ aluminium disagreeing, 70 GPa against 69 GPa, with nothing failing.
 
 ## Typed quantities
 
-Stress values are `aequitas` quantities, not bare floats. `Pressure<T>` carries
-its dimension in the type, so a length cannot be assigned to a stress and a
+Stress values are `aequitas` quantities, not bare floats. `Stress<T>` carries
+the tension-positive stress semantic, so a length cannot be assigned to a
+stress, a pressure cannot be assigned where a stress is returned, and a
 stress cannot be added to a strain.
 
 This matters more than it sounds. Traction and pressure have the same physical

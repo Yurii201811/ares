@@ -17,9 +17,10 @@
     reason = "the exact comparisons are exact by derivation rather than by luck. The relay check compares two routes through the same arithmetic, so any difference is an adapter defect and not rounding. The constrained displacements are exactly zero by induction over the iteration: the initial guess is zero, so the constrained residual starts at b_c - u_c = 0; the operator's constrained rows are the identity, so (A p)_c = p_c; and every update is therefore a multiply-add on exact zeros, which stays exactly zero for as many iterations as the solver runs. The residual-floor checks are exact too: the hand-evaluated values are short dyadic rationals, so every intermediate is exact and the expected floor applies the same `gamma` and `sqrt` as the method, and doubling is exact in binary floating point."
 )]
 
-use aequitas::systems::si::quantities::{Dimensionless, Pressure};
+use aequitas::systems::si::quantities::{Dimensionless, Force, Length, Pressure, Stress};
 use ares::{
-    DirichletConditions, PrescribedDisplacement, SimplexMesh, TractionBoundary, TractionFacet,
+    Component, DirichletConditions, NodeIndex, PrescribedDisplacement, SimplexMesh,
+    TractionBoundary, TractionFacet,
 };
 use ares_operator::ConstrainedStiffness;
 use athena_core::{Cg, CgWorkspace, ConvergencePolicy, Identity, KrylovBackend, LinearOperator};
@@ -38,21 +39,22 @@ fn moduli<T: RealField>(young: f64, poisson: f64) -> IsotropicModuli<T> {
 
 /// Nodes, cells, and conditions for the shared fixture below.
 type Fixture = (
-    [[f64; 2]; 4],
+    [[Length<f64>; 2]; 4],
     [[usize; 3]; 2],
     [PrescribedDisplacement<f64>; 4],
 );
 
 /// A unit square split into two triangles, fixed along `x = 0`.
 fn fixture() -> Fixture {
-    let nodes = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let nodes =
+        [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].map(|point| point.map(Length::from_base));
     let cells = [[0, 1, 2], [0, 2, 3]];
     // Nodes 0 and 3 are the x = 0 edge; both components held.
     let conditions = [
-        PrescribedDisplacement::new(0, 0, 0.0),
-        PrescribedDisplacement::new(0, 1, 0.0),
-        PrescribedDisplacement::new(3, 0, 0.0),
-        PrescribedDisplacement::new(3, 1, 0.0),
+        PrescribedDisplacement::new(NodeIndex::new(0), Component::new(0), Length::from_base(0.0)),
+        PrescribedDisplacement::new(NodeIndex::new(0), Component::new(1), Length::from_base(0.0)),
+        PrescribedDisplacement::new(NodeIndex::new(3), Component::new(0), Length::from_base(0.0)),
+        PrescribedDisplacement::new(NodeIndex::new(3), Component::new(1), Length::from_base(0.0)),
     ];
     (nodes, cells, conditions)
 }
@@ -92,10 +94,12 @@ fn the_seam_relays_the_constrained_action_exactly() {
         )
         .expect("well-shaped");
 
-    let mut direct = [0.0_f64; 8];
-    let mut scratch = [0.0_f64; 8];
-    mesh.constrained_action(&material, &bc, &values, &mut direct, &mut scratch)
+    let typed: Vec<Length<f64>> = values.iter().copied().map(Length::from_base).collect();
+    let mut direct = [Force::from_base(0.0); 8];
+    let mut scratch = [Length::from_base(0.0); 8];
+    mesh.constrained_action(&material, &bc, &typed, &mut direct, &mut scratch)
         .expect("well-shaped");
+    let direct: [f64; 8] = direct.map(Force::into_base);
 
     assert_eq!(
         through_athena.as_slice().expect("contiguous"),
@@ -115,15 +119,19 @@ fn conjugate_gradients_converges_on_the_constrained_operator() {
     let operator = ConstrainedStiffness::new(mesh, material, bc);
 
     // Pull the x = 1 edge in +x.
-    let facets = [TractionFacet::new([1, 2], [1.0e6_f64, 0.0])];
+    let facets = [TractionFacet::new(
+        [1, 2],
+        [Stress::from_base(1.0e6_f64), Stress::from_base(0.0)],
+    )];
     let boundary = TractionBoundary::try_new(&facets, &nodes).expect("valid facet");
-    let mut external = [0.0_f64; 8];
+    let mut external = [Force::from_base(0.0); 8];
     boundary
         .add_consistent_loads(&mut external)
         .expect("well-shaped");
 
-    let mut load = [0.0_f64; 8];
+    let mut load = [Force::from_base(0.0); 8];
     operator.load(&external, &mut load).expect("well-shaped");
+    let load: [f64; 8] = load.map(Force::into_base);
 
     let backend = LetoBackend::<f64>::default();
     let right_hand_side = Array1::from_shape_vec([8], load.to_vec()).expect("valid vector");
@@ -154,10 +162,16 @@ fn conjugate_gradients_converges_on_the_constrained_operator() {
     // The solution satisfies the system it was handed. Checked independently
     // of the solver's own residual, which is the quantity it minimised and so
     // cannot be evidence about the operator.
-    let mut image = [0.0_f64; 8];
-    let mut scratch = [0.0_f64; 8];
-    mesh.constrained_action(&material, &bc, displacement, &mut image, &mut scratch)
+    let typed: Vec<Length<f64>> = displacement
+        .iter()
+        .copied()
+        .map(Length::from_base)
+        .collect();
+    let mut image = [Force::from_base(0.0); 8];
+    let mut scratch = [Length::from_base(0.0); 8];
+    mesh.constrained_action(&material, &bc, &typed, &mut image, &mut scratch)
         .expect("well-shaped");
+    let image: [f64; 8] = image.map(Force::into_base);
     let load_scale = load.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
     for (dof, (got, want)) in image.iter().zip(load.iter()).enumerate() {
         assert!(
@@ -183,27 +197,33 @@ fn a_prescribed_displacement_is_reproduced_by_the_solve() {
     // with no external load, and the solve must return the prescribed values
     // at the constrained nodes. This is what the `K u_g` term in the load
     // exists for, now checked through the solver rather than at the load.
-    let nodes = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let nodes =
+        [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].map(|point| point.map(Length::from_base));
     let cells = [[0, 1, 2], [0, 2, 3]];
     let stretch = 3.0e-4_f64;
     let prescribed = [
-        PrescribedDisplacement::new(0, 0, 0.0),
-        PrescribedDisplacement::new(0, 1, 0.0),
-        PrescribedDisplacement::new(1, 0, stretch),
-        PrescribedDisplacement::new(3, 0, 0.0),
-        PrescribedDisplacement::new(3, 1, 0.0),
+        PrescribedDisplacement::new(NodeIndex::new(0), Component::new(0), Length::from_base(0.0)),
+        PrescribedDisplacement::new(NodeIndex::new(0), Component::new(1), Length::from_base(0.0)),
+        PrescribedDisplacement::new(
+            NodeIndex::new(1),
+            Component::new(0),
+            Length::from_base(stretch),
+        ),
+        PrescribedDisplacement::new(NodeIndex::new(3), Component::new(0), Length::from_base(0.0)),
+        PrescribedDisplacement::new(NodeIndex::new(3), Component::new(1), Length::from_base(0.0)),
     ];
     let mesh = SimplexMesh::try_new(&nodes, &cells).expect("valid mesh");
     let bc = DirichletConditions::try_new(&prescribed, mesh.node_count()).expect("valid");
     let operator = ConstrainedStiffness::new(mesh, moduli::<f64>(200e9, 0.3), bc);
 
-    let mut load = [0.0_f64; 8];
+    let mut load = [Force::from_base(0.0); 8];
     operator
-        .load(&[0.0_f64; 8], &mut load)
+        .load(&[Force::from_base(0.0); 8], &mut load)
         .expect("well-shaped");
+    let load: Vec<f64> = load.iter().copied().map(Force::into_base).collect();
 
     let backend = LetoBackend::<f64>::default();
-    let right_hand_side = Array1::from_shape_vec([8], load.to_vec()).expect("valid vector");
+    let right_hand_side = Array1::from_shape_vec([8], load).expect("valid vector");
     let mut solution = Array1::zeros([8]);
     let mut workspace = CgWorkspace::new(&backend, 8).expect("workspace");
     let policy = ConvergencePolicy::<f64>::new(1e-18, 1e-12, 200).expect("valid policy");
@@ -223,10 +243,10 @@ fn a_prescribed_displacement_is_reproduced_by_the_solve() {
     for condition in &prescribed {
         let dof = condition.degree_of_freedom::<2>();
         assert!(
-            (displacement[dof] - condition.value()).abs() <= stretch * 1e-9,
+            (displacement[dof] - condition.value().into_base()).abs() <= stretch * 1e-9,
             "dof {dof} solved to {} but was prescribed {}",
             displacement[dof],
-            condition.value()
+            condition.value().into_base()
         );
     }
     // Node 2 is free and shares a cell with the stretched node, so it must
@@ -274,7 +294,7 @@ fn the_residual_floor_is_the_hand_evaluated_absolute_chain() {
     // 65 + 25 = 234.5.
     let fixture = fixture();
     let operator = held_square(&fixture, &fixture.2, moduli(2.5, 0.25));
-    let displacement = [-2.0, 1.0, 3.0, -1.0, -1.0, 2.0, 2.0, -4.0];
+    let displacement = [-2.0, 1.0, 3.0, -1.0, -1.0, 2.0, 2.0, -4.0].map(Length::from_base);
 
     let floor = operator.residual_floor(&displacement).expect("well-shaped");
     assert_eq!(floor, 2.0 * gamma_18::<f64>() * 234.5_f64.sqrt());
@@ -292,11 +312,11 @@ fn the_residual_floor_counts_a_free_reference_node() {
     // (2.5,1.5), node 2: (4,1), and node 3 held at zero, so ||A|u||^2 = 33.5.
     let fixture = fixture();
     let held = [
-        PrescribedDisplacement::new(3, 0, 0.0),
-        PrescribedDisplacement::new(3, 1, 0.0),
+        PrescribedDisplacement::new(NodeIndex::new(3), Component::new(0), Length::from_base(0.0)),
+        PrescribedDisplacement::new(NodeIndex::new(3), Component::new(1), Length::from_base(0.0)),
     ];
     let operator = held_square(&fixture, &held, moduli(2.5, 0.25));
-    let displacement = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let displacement = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0].map(Length::from_base);
 
     let floor = operator.residual_floor(&displacement).expect("well-shaped");
     assert_eq!(floor, 2.0 * gamma_18::<f64>() * 33.5_f64.sqrt());
@@ -315,11 +335,11 @@ fn the_residual_floor_adds_the_reference_and_neighbour_motion() {
     // 18.5 + 26.5 + 22.5 = 67.5.
     let fixture = fixture();
     let held = [
-        PrescribedDisplacement::new(3, 0, 0.0),
-        PrescribedDisplacement::new(3, 1, 0.0),
+        PrescribedDisplacement::new(NodeIndex::new(3), Component::new(0), Length::from_base(0.0)),
+        PrescribedDisplacement::new(NodeIndex::new(3), Component::new(1), Length::from_base(0.0)),
     ];
     let operator = held_square(&fixture, &held, moduli(2.5, 0.25));
-    let displacement = [1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let displacement = [1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0].map(Length::from_base);
 
     let floor = operator.residual_floor(&displacement).expect("well-shaped");
     assert_eq!(floor, 2.0 * gamma_18::<f64>() * 67.5_f64.sqrt());
@@ -347,18 +367,31 @@ fn assert_the_floor_adds_a_half_magnitude_reference_motion<T: RealField + core::
     let one = <T as NumericElement>::ONE;
     let two = one + one;
     let half = one / two;
-    let nodes = [[zero, zero], [one, zero], [one, one], [zero, one]];
+    let nodes = [
+        [Length::from_base(zero), Length::from_base(zero)],
+        [Length::from_base(one), Length::from_base(zero)],
+        [Length::from_base(one), Length::from_base(one)],
+        [Length::from_base(zero), Length::from_base(one)],
+    ];
     let cells = [[0, 1, 2], [0, 2, 3]];
     let held = [
-        PrescribedDisplacement::new(3, 0, zero),
-        PrescribedDisplacement::new(3, 1, zero),
+        PrescribedDisplacement::new(
+            NodeIndex::new(3),
+            Component::new(0),
+            Length::from_base(zero),
+        ),
+        PrescribedDisplacement::new(
+            NodeIndex::new(3),
+            Component::new(1),
+            Length::from_base(zero),
+        ),
     ];
     let mesh = SimplexMesh::try_new(&nodes, &cells).expect("valid mesh");
     let conditions = DirichletConditions::try_new(&held, mesh.node_count()).expect("valid");
     let operator = ConstrainedStiffness::new(mesh, moduli::<T>(2.5, 0.25), conditions);
-    let mut displacement = [zero; 8];
-    displacement[0] = half;
-    displacement[2] = half;
+    let mut displacement = [Length::from_base(zero); 8];
+    displacement[0] = Length::from_base(half);
+    displacement[2] = Length::from_base(half);
 
     let floor = operator.residual_floor(&displacement).expect("well-shaped");
     let squared_norm = <T as FloatElement>::from_count(135) / <T as FloatElement>::from_count(8);
@@ -387,7 +420,7 @@ fn the_residual_floor_takes_the_magnitude_of_a_negative_lambda() {
     // rows (-2,1) and (2,-4): ||A|u||^2 = 98 + 44.3125 + 25 = 167.3125.
     let fixture = fixture();
     let operator = held_square(&fixture, &fixture.2, moduli(1.0, -0.5));
-    let displacement = [-2.0, 1.0, 3.0, -1.0, -1.0, 2.0, 2.0, -4.0];
+    let displacement = [-2.0, 1.0, 3.0, -1.0, -1.0, 2.0, 2.0, -4.0].map(Length::from_base);
 
     let floor = operator.residual_floor(&displacement).expect("well-shaped");
     assert_eq!(floor, 2.0 * gamma_18::<f64>() * 167.3125_f64.sqrt());
@@ -399,8 +432,8 @@ fn the_residual_floor_doubles_with_the_displacement() {
     // is linear in the displacement magnitudes, so the floor doubles exactly.
     let fixture = fixture();
     let operator = held_square(&fixture, &fixture.2, moduli(2.5, 0.25));
-    let displacement = [0.0, 0.0, 1.5e-4, -2.0e-5, 7.0e-5, 3.0e-5, 0.0, 0.0];
-    let doubled = displacement.map(|value| value * 2.0);
+    let displacement = [0.0, 0.0, 1.5e-4, -2.0e-5, 7.0e-5, 3.0e-5, 0.0, 0.0].map(Length::from_base);
+    let doubled = displacement.map(|value| Length::from_base(value.into_base() * 2.0));
 
     let floor = operator.residual_floor(&displacement).expect("well-shaped");
     assert!(floor > 0.0, "a moving free node must have a nonzero floor");
@@ -414,7 +447,7 @@ fn the_residual_floor_doubles_with_the_displacement() {
 fn the_residual_floor_rejects_a_misshaped_displacement() {
     let fixture = fixture();
     let error = held_square(&fixture, &fixture.2, moduli(2.5, 0.25))
-        .residual_floor(&[0.0; 7])
+        .residual_floor(&[Length::from_base(0.0); 7])
         .expect_err("seven entries for eight degrees of freedom");
     assert!(matches!(
         error,

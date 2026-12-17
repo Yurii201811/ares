@@ -29,7 +29,10 @@
 //! here — so "below" is a statement about element stiffness dominating at
 //! these resolutions, not a universal bound.
 
-use ares::{PrescribedDisplacement, SimplexMesh, TractionBoundary, TractionFacet};
+use aequitas::systems::si::quantities::{Force, Length, Stress};
+use ares::{
+    Component, NodeIndex, PrescribedDisplacement, SimplexMesh, TractionBoundary, TractionFacet,
+};
 
 use super::mesh::{Grid, moduli, solve};
 
@@ -50,19 +53,28 @@ fn beam_deflection() -> f64 {
 /// Mean tip deflection for a mesh of `columns x rows` cells.
 fn tip_deflection(columns: usize, rows: usize) -> f64 {
     let grid = Grid::new(LENGTH, DEPTH, columns, rows);
-    let mesh = SimplexMesh::try_new(&grid.nodes, &grid.cells).expect("valid grid");
+    let nodes = grid.length_nodes::<f64>();
+    let mesh = SimplexMesh::try_new(&nodes, &grid.cells).expect("valid grid");
 
     // Clamp the root.
     let mut prescribed = Vec::new();
     for row in 0..=grid.rows {
         let node = grid.node_index(0, row);
-        prescribed.push(PrescribedDisplacement::new(node, 0, 0.0));
-        prescribed.push(PrescribedDisplacement::new(node, 1, 0.0));
+        prescribed.push(PrescribedDisplacement::new(
+            NodeIndex::new(node),
+            Component::new(0),
+            Length::from_base(0.0),
+        ));
+        prescribed.push(PrescribedDisplacement::new(
+            NodeIndex::new(node),
+            Component::new(1),
+            Length::from_base(0.0),
+        ));
     }
 
     // The tip load as a uniform shear traction over the end face, so the total
     // is `LOAD` regardless of how finely the face is divided.
-    let traction = [0.0_f64, -LOAD / DEPTH];
+    let traction = [Stress::from_base(0.0_f64), Stress::from_base(-LOAD / DEPTH)];
     let mut facets = Vec::new();
     for row in 0..grid.rows {
         facets.push(TractionFacet::new(
@@ -73,11 +85,12 @@ fn tip_deflection(columns: usize, rows: usize) -> f64 {
             traction,
         ));
     }
-    let boundary = TractionBoundary::try_new(&facets, &grid.nodes).expect("valid facets");
-    let mut external = vec![0.0_f64; grid.degrees_of_freedom()];
+    let boundary = TractionBoundary::try_new(&facets, &nodes).expect("valid facets");
+    let mut external = vec![Force::from_base(0.0); grid.degrees_of_freedom()];
     boundary
         .add_consistent_loads(&mut external)
         .expect("well-shaped");
+    let external: Vec<f64> = external.into_iter().map(Force::into_base).collect();
 
     let displacement = solve(&mesh, moduli(YOUNG, POISSON), &prescribed, &external).0;
 

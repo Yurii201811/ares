@@ -1,5 +1,6 @@
 //! The bound a converged structural solve puts on `W - 2 U`.
 
+use aequitas::systems::si::quantities::{Force, Length, Stress};
 use ares::boundary::facet_measure;
 use ares_coupling::StructuralPartition;
 use eunomia::FloatElement;
@@ -114,8 +115,8 @@ fn work_balance_bound(inputs: &WorkBalance<'_>) -> f64 {
     let mut facet_abs = 0.0;
     let mut facets_at_node = vec![0_usize; nodes.len()];
     for (connectivity, value) in facets.iter().zip(per_facet) {
-        let coordinates = connectivity.map(|node| nodes[node]);
-        let share = facet_measure(&coordinates) / <f64 as FloatElement>::from_count(D);
+        let coordinates = connectivity.map(|node| nodes[node].map(Length::from_base));
+        let share = facet_measure(&coordinates).into_base() / <f64 as FloatElement>::from_count(D);
         for (component, traction_component) in value.iter().enumerate() {
             let motion: f64 = connectivity
                 .iter()
@@ -152,10 +153,17 @@ pub fn assert_work_equals_twice_energy(
     traction: &[f64],
     threshold: f64,
 ) {
+    let traction_typed: Vec<Stress<f64>> =
+        traction.iter().copied().map(Stress::from_base).collect();
+    let state_typed: Vec<Length<f64>> = state.iter().copied().map(Length::from_base).collect();
     let work = partition
-        .interface_work(traction, state)
-        .expect("well-shaped");
-    let energy = partition.strain_energy(state).expect("well-shaped");
+        .interface_work(&traction_typed, &state_typed)
+        .expect("well-shaped")
+        .into_base();
+    let energy = partition
+        .strain_energy(&state_typed)
+        .expect("well-shaped")
+        .into_base();
     assert!(
         energy > 0.0,
         "the structure stored no energy, so the identity is satisfied trivially"
@@ -167,11 +175,12 @@ pub fn assert_work_equals_twice_energy(
             "clamped dof {dof} moved, so u . d has a reaction term"
         );
     }
-    let mut internal = vec![0.0_f64; state.len()];
+    let mut internal = vec![Force::from_base(0.0); state.len()];
     partition
         .mesh()
-        .internal_forces(&moduli(200e9, 0.3), state, &mut internal)
+        .internal_forces(&moduli(200e9, 0.3), &state_typed, &mut internal)
         .expect("well-shaped");
+    let internal: Vec<f64> = internal.into_iter().map(Force::into_base).collect();
     let bound = work_balance_bound(&WorkBalance {
         nodes: &fixture.nodes,
         facets: &fixture.interface_facets,

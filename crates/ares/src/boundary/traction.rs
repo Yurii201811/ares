@@ -1,6 +1,8 @@
+use aequitas::systems::si::quantities::{Force, Length, Stress};
 use eunomia::{NumericElement, RealField};
 
 use crate::element::leading_determinant;
+use crate::measure::{Dim, FacetContent};
 
 /// A uniform traction applied over one boundary facet.
 ///
@@ -17,13 +19,17 @@ use crate::element::leading_determinant;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TractionFacet<T, const D: usize> {
     nodes: [usize; D],
-    traction: [T; D],
+    traction: [Stress<T>; D],
 }
 
 impl<T, const D: usize> TractionFacet<T, D> {
     /// Apply `traction` uniformly over the facet spanned by `nodes`.
+    ///
+    /// Components are [`Stress`]. In 2-D the formulation is per unit thickness,
+    /// and the base value is the force-per-length the kernel already used; the
+    /// marker is still stress, which is the traction semantic of the balance.
     #[must_use]
-    pub const fn new(nodes: [usize; D], traction: [T; D]) -> Self {
+    pub const fn new(nodes: [usize; D], traction: [Stress<T>; D]) -> Self {
         Self { nodes, traction }
     }
 
@@ -35,7 +41,7 @@ impl<T, const D: usize> TractionFacet<T, D> {
 
     /// The applied traction.
     #[must_use]
-    pub const fn traction(&self) -> &[T; D] {
+    pub const fn traction(&self) -> &[Stress<T>; D] {
         &self.traction
     }
 }
@@ -57,12 +63,27 @@ impl<T, const D: usize> TractionFacet<T, D> {
 /// `D = 0`:
 ///
 /// ```compile_fail
-/// let nodes: [[f64; 0]; 0] = [];
+/// use aequitas::systems::si::quantities::Length;
+/// let nodes: [[Length<f64>; 0]; 0] = [];
 /// let _ = ares::boundary::facet_measure(&nodes);
 /// ```
 #[must_use]
-pub fn facet_measure<T: RealField, const D: usize>(nodes: &[[T; D]; D]) -> T {
+pub fn facet_measure<T: RealField, const D: usize>(
+    nodes: &[[Length<T>; D]; D],
+) -> <Dim<D> as FacetContent<T>>::Measure
+where
+    Dim<D>: FacetContent<T>,
+{
+    <Dim<D> as FacetContent<T>>::from_base(facet_measure_base(nodes))
+}
+
+/// Base-unit facet measure. [`facet_measure`] retags this value.
+#[must_use]
+pub fn facet_measure_base<T: RealField, const D: usize>(nodes: &[[Length<T>; D]; D]) -> T {
     const { assert!(D >= 1, "a facet needs at least one spatial dimension") }
+    let nodes = core::array::from_fn::<[T; D], D, _>(|node| {
+        core::array::from_fn::<T, D, _>(|axis| *nodes[node][axis].as_base())
+    });
     let edges = D - 1;
 
     // Column `i` is `x_{i+1} - x_0`; only the leading `edges` columns are used.
@@ -111,12 +132,19 @@ pub fn facet_measure<T: RealField, const D: usize>(nodes: &[[T; D]; D]) -> T {
 ///
 /// ```compile_fail
 /// use ares::{MisshapedLoad, TractionBoundary, TractionFacet};
-/// let nodes = [[0.0_f64, 0.0], [1.0, 0.0]];
-/// let facets = [TractionFacet::new([0, 1], [2.0, 0.0])];
+/// use aequitas::systems::si::quantities::{Length, Stress};
+/// let nodes = [
+///     [Length::from_base(0.0_f64), Length::from_base(0.0)],
+///     [Length::from_base(1.0), Length::from_base(0.0)],
+/// ];
+/// let facets = [TractionFacet::new(
+///     [0, 1],
+///     [Stress::from_base(2.0), Stress::from_base(0.0)],
+/// )];
 /// let Ok(boundary) = TractionBoundary::try_new(&facets, &nodes) else {
 ///     return Ok(());
 /// };
-/// let foreign = [[0.0_f64, 0.0]];
+/// let foreign = [[Length::from_base(0.0_f64), Length::from_base(0.0)]];
 /// let mut loads = [0.0; 2];
 /// boundary.add_consistent_loads(&foreign, &mut loads)?;
 /// Ok::<(), MisshapedLoad>(())
@@ -125,14 +153,21 @@ pub fn facet_measure<T: RealField, const D: usize>(nodes: &[[T; D]; D]) -> T {
 /// and the validated nodes cannot change while the boundary is in use:
 ///
 /// ```compile_fail
+/// use aequitas::systems::si::quantities::{Length, Stress};
 /// use ares::{MisshapedLoad, TractionBoundary, TractionFacet};
-/// let mut nodes = [[0.0_f64, 0.0], [1.0, 0.0]];
-/// let facets = [TractionFacet::new([0, 1], [2.0, 0.0])];
+/// let mut nodes = [
+///     [Length::from_base(0.0_f64), Length::from_base(0.0)],
+///     [Length::from_base(1.0), Length::from_base(0.0)],
+/// ];
+/// let facets = [TractionFacet::new(
+///     [0, 1],
+///     [Stress::from_base(2.0), Stress::from_base(0.0)],
+/// )];
 /// let Ok(boundary) = TractionBoundary::try_new(&facets, &nodes) else {
 ///     return Ok(());
 /// };
-/// nodes[1] = [0.0, 0.0];
-/// let mut loads = [0.0; 4];
+/// nodes[1] = [Length::from_base(0.0), Length::from_base(0.0)];
+/// let mut loads = [aequitas::systems::si::quantities::Force::from_base(0.0); 4];
 /// boundary.add_consistent_loads(&mut loads)?;
 /// Ok::<(), MisshapedLoad>(())
 /// ```
@@ -143,12 +178,13 @@ pub fn facet_measure<T: RealField, const D: usize>(nodes: &[[T; D]; D]) -> T {
 ///
 /// ```compile_fail
 /// use ares::TractionBoundary;
-/// let _ = TractionBoundary::<f64, 0>::try_new(&[], &[[]]);
+/// let nodes: [[aequitas::systems::si::quantities::Length<f64>; 0]; 0] = [];
+/// let _ = TractionBoundary::<f64, 0>::try_new(&[], &nodes);
 /// ```
 #[derive(Clone, Copy, Debug)]
 pub struct TractionBoundary<'bc, T, const D: usize> {
     facets: &'bc [TractionFacet<T, D>],
-    nodes: &'bc [[T; D]],
+    nodes: &'bc [[Length<T>; D]],
 }
 
 impl<'bc, T: RealField, const D: usize> TractionBoundary<'bc, T, D> {
@@ -164,7 +200,7 @@ impl<'bc, T: RealField, const D: usize> TractionBoundary<'bc, T, D> {
     /// otherwise contribute a load that is silently zero or infinite.
     pub fn try_new(
         facets: &'bc [TractionFacet<T, D>],
-        nodes: &'bc [[T; D]],
+        nodes: &'bc [[Length<T>; D]],
     ) -> Result<Self, InvalidBoundary> {
         for (facet, description) in facets.iter().enumerate() {
             for (position, node) in description.nodes.iter().enumerate() {
@@ -178,11 +214,11 @@ impl<'bc, T: RealField, const D: usize> TractionBoundary<'bc, T, D> {
                 }
             }
 
-            let mut coordinates = [[<T as NumericElement>::ZERO; D]; D];
+            let mut coordinates = [[Length::from_base(<T as NumericElement>::ZERO); D]; D];
             for (slot, node) in coordinates.iter_mut().zip(description.nodes.iter()) {
                 *slot = nodes[*node];
             }
-            let measure = facet_measure(&coordinates);
+            let measure = facet_measure_base(&coordinates);
             if !measure.is_finite() {
                 return Err(InvalidBoundary::NonFiniteFacet { facet });
             }
@@ -230,17 +266,27 @@ impl<'bc, T: RealField, const D: usize> TractionBoundary<'bc, T, D> {
     /// ```
     /// use ares::{MisshapedLoad, TractionBoundary, TractionFacet};
     /// // A unit edge splits its traction equally between its two nodes.
-    /// let nodes = [[0.0_f64, 0.0], [1.0, 0.0]];
-    /// let facets = [TractionFacet::new([0, 1], [2.0, 0.0])];
+    /// use aequitas::systems::si::quantities::{Force, Length, Stress};
+    /// let nodes = [
+    ///     [Length::from_base(0.0), Length::from_base(0.0)],
+    ///     [Length::from_base(1.0), Length::from_base(0.0)],
+    /// ];
+    /// let facets = [TractionFacet::new(
+    ///     [0, 1],
+    ///     [Stress::from_base(2.0), Stress::from_base(0.0)],
+    /// )];
     /// let Ok(boundary) = TractionBoundary::try_new(&facets, &nodes) else {
     ///     return Ok(());
     /// };
-    /// let mut loads = [0.0; 4];
+    /// let mut loads = [Force::from_base(0.0); 4];
     /// boundary.add_consistent_loads(&mut loads)?;
-    /// assert_eq!(loads, [1.0, 0.0, 1.0, 0.0]);
+    /// assert_eq!(
+    ///     loads.map(|load| load.into_base()),
+    ///     [1.0, 0.0, 1.0, 0.0]
+    /// );
     /// Ok::<(), MisshapedLoad>(())
     /// ```
-    pub fn add_consistent_loads(&self, loads: &mut [T]) -> Result<(), MisshapedLoad> {
+    pub fn add_consistent_loads(&self, loads: &mut [Force<T>]) -> Result<(), MisshapedLoad> {
         let expected = self.nodes.len() * D;
         if loads.len() != expected {
             return Err(MisshapedLoad {
@@ -256,14 +302,14 @@ impl<'bc, T: RealField, const D: usize> TractionBoundary<'bc, T, D> {
 
         let (nodal, _) = loads.as_chunks_mut::<D>();
         for facet in self.facets {
-            let mut coordinates = [[<T as NumericElement>::ZERO; D]; D];
+            let mut coordinates = [[Length::from_base(<T as NumericElement>::ZERO); D]; D];
             for (slot, node) in coordinates.iter_mut().zip(facet.nodes.iter()) {
                 *slot = self.nodes[*node];
             }
-            let share = facet_measure(&coordinates) / divisor;
+            let share = facet_measure_base(&coordinates) / divisor;
             for node in &facet.nodes {
                 for (slot, component) in nodal[*node].iter_mut().zip(facet.traction.iter()) {
-                    *slot += *component * share;
+                    *slot = Force::from_base(*slot.as_base() + *component.as_base() * share);
                 }
             }
         }

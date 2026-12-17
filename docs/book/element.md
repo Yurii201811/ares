@@ -18,11 +18,16 @@ The count appears in the type:
 
 ```rust
 # extern crate ares;
+# extern crate aequitas;
+use aequitas::systems::si::quantities::Length;
 use ares::Simplex;
 
 // A triangle. `D = 2` and `N = 3` are both inferred from the argument.
-let triangle = Simplex::new(&[[0.0_f64, 0.0], [1.0, 0.0], [0.0, 1.0]]);
-assert_eq!(triangle.signed_measure(), 0.5);
+let z = Length::from_base(0.0);
+let o = Length::from_base(1.0);
+let nodes = [[z, z], [o, z], [z, o]];
+let triangle = Simplex::new(&nodes);
+assert_eq!(triangle.signed_measure().into_base(), 0.5);
 ```
 
 `N` is `D + 1` and stable Rust cannot spell that as an array length, so it is a
@@ -62,12 +67,18 @@ not.
 
 ```rust
 # extern crate ares;
+# extern crate aequitas;
+use aequitas::systems::si::quantities::Length;
 use ares::Simplex;
 
-let forward = Simplex::new(&[[0.0_f64, 0.0], [1.0, 0.0], [0.0, 1.0]]);
-let reversed = Simplex::new(&[[0.0_f64, 0.0], [0.0, 1.0], [1.0, 0.0]]);
-assert_eq!(forward.signed_measure(), 0.5);
-assert_eq!(reversed.signed_measure(), -0.5);
+let z = Length::from_base(0.0);
+let o = Length::from_base(1.0);
+let forward_nodes = [[z, z], [o, z], [z, o]];
+let reversed_nodes = [[z, z], [z, o], [o, z]];
+let forward = Simplex::new(&forward_nodes);
+let reversed = Simplex::new(&reversed_nodes);
+assert_eq!(forward.signed_measure().into_base(), 0.5);
+assert_eq!(reversed.signed_measure().into_base(), -0.5);
 ```
 
 `signed_measure` returns a negative value for a cell whose nodes are wound the

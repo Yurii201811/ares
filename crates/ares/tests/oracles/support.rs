@@ -4,9 +4,14 @@
 //! so a copy per module would be three chances for them to drift apart while
 //! every test still passed.
 
-use aequitas::systems::si::quantities::{Dimensionless, Pressure};
+use aequitas::systems::si::quantities::{Dimensionless, Length, Pressure};
 use eunomia::RealField;
 use proteus::IsotropicModuli;
+
+/// A coordinate row in metres. Affine position is aequitas#212.
+pub fn metres<const D: usize>(row: [f64; D]) -> [Length<f64>; D] {
+    row.map(Length::from_base)
+}
 
 pub fn moduli<T: RealField>(young: f64, poisson: f64) -> IsotropicModuli<T> {
     IsotropicModuli::from_young_poisson(
@@ -24,19 +29,23 @@ pub fn lame(young: f64, poisson: f64) -> (f64, f64) {
 }
 
 /// The unit triangle: (0,0), (1,0), (0,1).
-pub fn unit_triangle() -> [[f64; 2]; 3] {
-    [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]
+pub fn unit_triangle() -> [[Length<f64>; 2]; 3] {
+    [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]].map(metres)
 }
 
 /// The unit tetrahedron: origin plus the three axis points.
-pub fn unit_tetrahedron() -> [[f64; 3]; 4] {
+pub fn unit_tetrahedron() -> [[Length<f64>; 3]; 4] {
     [
         [0.0, 0.0, 0.0],
         [1.0, 0.0, 0.0],
         [0.0, 1.0, 0.0],
         [0.0, 0.0, 1.0],
     ]
+    .map(metres)
 }
+
+type SquareNodes = [[Length<f64>; 2]; 5];
+type SquareCells = [[usize; 3]; 4];
 
 /// A distorted unit square: four corners and one off-centre interior node,
 /// triangulated into four cells that meet at the interior node.
@@ -44,18 +53,21 @@ pub fn unit_tetrahedron() -> [[f64; 3]; 4] {
 /// The interior node sits at `(0.37, 0.61)` rather than the centre so that no
 /// cell is a mirror of another. A symmetric patch lets sign errors cancel in
 /// pairs, which is exactly the failure the patch test exists to catch.
-pub fn square_patch() -> ([[f64; 2]; 5], [[usize; 3]; 4], usize) {
-    let nodes = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.37, 0.61]];
+pub fn square_patch() -> (SquareNodes, SquareCells, usize) {
+    let nodes = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.37, 0.61]].map(metres);
     let cells = [[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]];
     (nodes, cells, 4)
 }
+
+type CubeNodes = [[Length<f64>; 3]; 9];
+type CubeCells = [[usize; 4]; 12];
 
 /// A distorted hexahedral patch: eight perturbed corners and one interior
 /// node, coned into twelve tetrahedra over a triangulated boundary.
 ///
 /// The corners are perturbed off the unit cube so the cells are genuinely
 /// irregular; an undistorted cube has cells related by symmetry.
-pub fn cube_patch() -> ([[f64; 3]; 9], [[usize; 4]; 12], usize) {
+pub fn cube_patch() -> (CubeNodes, CubeCells, usize) {
     let nodes = [
         [0.0, 0.0, 0.0],
         [1.07, 0.0, 0.0],
@@ -66,7 +78,8 @@ pub fn cube_patch() -> ([[f64; 3]; 9], [[usize; 4]; 12], usize) {
         [1.04, 1.0, 1.0],
         [0.0, 1.09, 1.0],
         [0.46, 0.53, 0.58],
-    ];
+    ]
+    .map(metres);
     // The six faces, each split into two triangles wound so that the cone to
     // the interior node 8 has positive volume. Verified by construction: the
     // mesh constructor rejects an inverted cell, so a wrong winding here is a
