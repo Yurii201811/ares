@@ -7,8 +7,8 @@
 //! const `usize`. Each simplex dimension this crate integrates therefore
 //! names the quantity `D` selects.
 //!
-//! Node coordinates use [`Length`]. An affine position, distinct from a
-//! displacement, is still open.
+//! Node coordinates use [`aequitas::systems::si::quantities::Length`]. An
+//! affine position, distinct from a displacement, is still open.
 // TODO(aequitas#212): replace coordinate `Length` with an affine position.
 
 use aequitas::Quantity;

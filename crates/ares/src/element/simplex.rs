@@ -100,8 +100,8 @@ impl<'nodes, T: RealField, const D: usize, const N: usize> Simplex<'nodes, T, D,
     /// Signed cell content: area in 2-D, volume in 3-D.
     ///
     /// `det(J) / D!`. The sign follows node ordering, so a negative measure
-    /// means the element is inverted rather than merely small. The base value
-    /// is [`signed_measure_base`](Self::signed_measure_base).
+    /// means the element is inverted rather than merely small. The stiffness
+    /// kernel multiplies by the same base-unit value before it is tagged.
     #[must_use]
     pub fn signed_measure(&self) -> <Dim<D> as CellContent<T>>::Measure
     where
