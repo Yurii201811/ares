@@ -1,3 +1,4 @@
+use aequitas::systems::si::quantities::Length;
 use eunomia::{NumericElement, RealField};
 
 use crate::element::Simplex;
@@ -11,7 +12,7 @@ use crate::element::Simplex;
 ///
 /// # Why coordinates are nodal and fields are flat
 ///
-/// Node coordinates arrive as `&[[T; D]]` and displacement or force fields as
+/// Node coordinates arrive as `&[[Length<T>; D]]` and displacement or force fields as
 /// flat `&[T]`, and the asymmetry is deliberate. Geometry is built once and
 /// never leaves the crate. A field crosses the solver boundary on **every**
 /// Krylov iteration, and Athena's vector views are flat, so a nodal field type
@@ -45,12 +46,16 @@ use crate::element::Simplex;
 /// first operation that splits a field:
 ///
 /// ```compile_fail,E0080
+/// use aequitas::systems::si::quantities::Length;
 /// use ares::SimplexMesh;
-/// let _ = SimplexMesh::<f64, 0, 1>::try_new(&[[]], &[[0]]);
+/// let nodes: [[Length<f64>; 0]; 1] = [[]];
+/// let _ = SimplexMesh::<f64, 0, 1>::try_new(&nodes, &[[0]]);
 /// ```
 #[derive(Clone, Copy, Debug)]
 pub struct SimplexMesh<'mesh, T, const D: usize, const N: usize> {
-    nodes: &'mesh [[T; D]],
+    // TODO(aequitas#212): coordinates are positions. `Length` is the closest
+    // quantity aequitas 0.11 provides.
+    nodes: &'mesh [[Length<T>; D]],
     cells: &'mesh [[usize; N]],
 }
 
@@ -69,7 +74,7 @@ impl<'mesh, T: RealField, const D: usize, const N: usize> SimplexMesh<'mesh, T, 
     /// Does not panic at runtime. The `const` blocks fail compilation when
     /// `D == 0` or `N != D + 1`.
     pub fn try_new(
-        nodes: &'mesh [[T; D]],
+        nodes: &'mesh [[Length<T>; D]],
         cells: &'mesh [[usize; N]],
     ) -> Result<Self, InvalidMesh> {
         const { assert!(D >= 1, "a mesh needs at least one spatial dimension") }
@@ -97,7 +102,7 @@ impl<'mesh, T: RealField, const D: usize, const N: usize> SimplexMesh<'mesh, T, 
 
             let coordinates = mesh.gather(connectivity);
             let element = Simplex::new(&coordinates);
-            let measure = element.signed_measure();
+            let measure = element.signed_measure_base();
             if !measure.is_finite() {
                 return Err(InvalidMesh::NonFiniteCell { cell });
             } else if measure < <T as NumericElement>::ZERO {
@@ -114,7 +119,7 @@ impl<'mesh, T: RealField, const D: usize, const N: usize> SimplexMesh<'mesh, T, 
             // pivot sequence, so a measure test would leave the inference
             // one step short of a proof — and that step is the one the
             // `expect` in `internal_forces` discharges.
-            if element.shape_gradients().is_err() {
+            if element.shape_gradients_base().is_err() {
                 return Err(InvalidMesh::DegenerateCell { cell });
             }
         }
@@ -123,7 +128,7 @@ impl<'mesh, T: RealField, const D: usize, const N: usize> SimplexMesh<'mesh, T, 
 
     /// The mesh's node coordinates.
     #[must_use]
-    pub const fn nodes(&self) -> &'mesh [[T; D]] {
+    pub const fn nodes(&self) -> &'mesh [[Length<T>; D]] {
         self.nodes
     }
 
@@ -149,8 +154,8 @@ impl<'mesh, T: RealField, const D: usize, const N: usize> SimplexMesh<'mesh, T, 
     ///
     /// Indices are checked once in [`Self::try_new`], so every access here is
     /// in range for the life of the borrow.
-    pub(crate) fn gather(&self, connectivity: &[usize; N]) -> [[T; D]; N] {
-        let mut coordinates = [[<T as NumericElement>::ZERO; D]; N];
+    pub(crate) fn gather(&self, connectivity: &[usize; N]) -> [[Length<T>; D]; N] {
+        let mut coordinates = [[Length::from_base(<T as NumericElement>::ZERO); D]; N];
         for (slot, node) in coordinates.iter_mut().zip(connectivity.iter()) {
             *slot = self.nodes[*node];
         }

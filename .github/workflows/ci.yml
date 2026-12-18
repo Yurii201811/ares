@@ -33,8 +33,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-      - name: Check the Harmonia registry cohort
-        uses: ryancinsight/harmonia/.github/actions/check-registry-cohort@909a6593cb40ecbf1757d3f3f62059f4fa897dec
+      - name: Check the provider cohort
+        run: python3 scripts/registry_cohort.py Cargo.lock
       - uses: dtolnay/rust-toolchain@a5f673d0ba8626c3977bb416a1612774bc82181b
         with:
           components: clippy, rustfmt

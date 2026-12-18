@@ -1,4 +1,63 @@
+use aequitas::systems::si::quantities::{Force, Length};
 use eunomia::{NumericElement, RealField};
+
+/// Index of a mesh node.
+///
+/// Distinct from [`Component`] so a swapped pair does not type-check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NodeIndex(usize);
+
+impl NodeIndex {
+    /// Node `index` in mesh order.
+    #[must_use]
+    pub const fn new(index: usize) -> Self {
+        Self(index)
+    }
+
+    /// The index as a `usize`.
+    #[must_use]
+    pub const fn get(self) -> usize {
+        self.0
+    }
+}
+
+/// Index of a displacement component, `0..D`.
+///
+/// Distinct from [`NodeIndex`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Component(usize);
+
+impl Component {
+    /// Component `index`.
+    #[must_use]
+    pub const fn new(index: usize) -> Self {
+        Self(index)
+    }
+
+    /// The index as a `usize`.
+    #[must_use]
+    pub const fn get(self) -> usize {
+        self.0
+    }
+}
+
+/// A value a Dirichlet projection can set to zero.
+pub trait FieldZero: Copy {
+    /// The zero entry.
+    fn zero() -> Self;
+}
+
+impl<T: RealField> FieldZero for Length<T> {
+    fn zero() -> Self {
+        Length::from_base(<T as NumericElement>::ZERO)
+    }
+}
+
+impl<T: RealField> FieldZero for Force<T> {
+    fn zero() -> Self {
+        Force::from_base(<T as NumericElement>::ZERO)
+    }
+}
 
 /// A prescribed displacement component at one node.
 ///
@@ -8,19 +67,30 @@ use eunomia::{NumericElement, RealField};
 /// reports the error.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PrescribedDisplacement<T> {
-    node: usize,
-    component: usize,
-    value: T,
+    node: NodeIndex,
+    component: Component,
+    value: Length<T>,
 }
 
 impl<T> PrescribedDisplacement<T> {
     /// Prescribe `value` for `component` of the displacement at `node`.
     ///
-    /// Range is checked against the mesh by
-    /// [`DirichletConditions::try_new`], not here: a condition is meaningful
-    /// only against the mesh it constrains.
+    /// `node` and `component` are different types, so the historical swap of
+    /// the two `usize` arguments does not compile. Range is checked against
+    /// the mesh by [`DirichletConditions::try_new`], not here: a condition is
+    /// meaningful only against the mesh it constrains.
+    ///
+    /// ```compile_fail
+    /// use aequitas::systems::si::quantities::Length;
+    /// use ares::{Component, NodeIndex, PrescribedDisplacement};
+    /// let _ = PrescribedDisplacement::new(
+    ///     Component::new(0),
+    ///     NodeIndex::new(1),
+    ///     Length::from_base(0.0),
+    /// );
+    /// ```
     #[must_use]
-    pub const fn new(node: usize, component: usize, value: T) -> Self {
+    pub const fn new(node: NodeIndex, component: Component, value: Length<T>) -> Self {
         Self {
             node,
             component,
@@ -30,19 +100,19 @@ impl<T> PrescribedDisplacement<T> {
 
     /// The constrained node.
     #[must_use]
-    pub const fn node(&self) -> usize {
+    pub const fn node(&self) -> NodeIndex {
         self.node
     }
 
     /// The constrained component.
     #[must_use]
-    pub const fn component(&self) -> usize {
+    pub const fn component(&self) -> Component {
         self.component
     }
 
-    /// The prescribed value.
+    /// The prescribed displacement.
     #[must_use]
-    pub const fn value(&self) -> &T {
+    pub const fn value(&self) -> &Length<T> {
         &self.value
     }
 
@@ -50,7 +120,7 @@ impl<T> PrescribedDisplacement<T> {
     /// layout `node * D + component`.
     #[must_use]
     pub const fn degree_of_freedom<const D: usize>(&self) -> usize {
-        self.node * D + self.component
+        self.node.get() * D + self.component.get()
     }
 }
 
@@ -84,17 +154,17 @@ impl<'bc, T: RealField, const D: usize> DirichletConditions<'bc, T, D> {
     ) -> Result<Self, InvalidConditions> {
         let mut previous: Option<usize> = None;
         for (position, condition) in prescribed.iter().enumerate() {
-            if condition.node >= node_count {
+            if condition.node.get() >= node_count {
                 return Err(InvalidConditions::NodeOutOfRange {
                     position,
-                    node: condition.node,
+                    node: condition.node.get(),
                     nodes: node_count,
                 });
             }
-            if condition.component >= D {
+            if condition.component.get() >= D {
                 return Err(InvalidConditions::ComponentOutOfRange {
                     position,
-                    component: condition.component,
+                    component: condition.component.get(),
                     dimensions: D,
                 });
             }
@@ -138,19 +208,52 @@ impl<'bc, T: RealField, const D: usize> DirichletConditions<'bc, T, D> {
     /// Zero the constrained entries of a field: the projection `P`.
     ///
     /// Costs one pass over the conditions, not over the field.
-    pub fn project(&self, field: &mut [T]) {
+    pub fn project<F: FieldZero>(&self, field: &mut [F]) {
         for condition in self.prescribed {
             if let Some(slot) = field.get_mut(condition.degree_of_freedom::<D>()) {
-                *slot = <T as NumericElement>::ZERO;
+                *slot = F::zero();
             }
         }
     }
 
-    /// Write the prescribed values into the constrained entries of a field.
-    pub fn impose(&self, field: &mut [T]) {
+    /// Write the prescribed displacements into the constrained entries.
+    ///
+    /// The field is a displacement. A force slice is not a [`Length`] slice,
+    /// so a prescribed displacement cannot be imposed on a load through this
+    /// method.
+    pub fn impose(&self, field: &mut [Length<T>]) {
         for condition in self.prescribed {
             if let Some(slot) = field.get_mut(condition.degree_of_freedom::<D>()) {
                 *slot = condition.value;
+            }
+        }
+    }
+
+    /// Write the prescribed displacement's base value into a force buffer.
+    ///
+    /// Constrained rows of the operator are identity rows. Those entries of
+    /// the mixed residual hold the displacement, in the displacement's base
+    /// unit, so the Krylov vector stays one buffer. The free entries stay
+    /// forces. The bits written are the displacement's bits.
+    pub fn impose_identity(&self, field: &mut [Force<T>]) {
+        for condition in self.prescribed {
+            if let Some(slot) = field.get_mut(condition.degree_of_freedom::<D>()) {
+                *slot = Force::from_base(condition.value.into_base());
+            }
+        }
+    }
+
+    /// Copy the constrained entries of a displacement into a force buffer.
+    ///
+    /// Same identity-row convention as [`impose_identity`](Self::impose_identity):
+    /// the stored bits are the source displacement's base value.
+    pub fn carry_identity(&self, source: &[Length<T>], target: &mut [Force<T>]) {
+        for condition in self.prescribed {
+            let dof = condition.degree_of_freedom::<D>();
+            if let Some(value) = source.get(dof)
+                && let Some(slot) = target.get_mut(dof)
+            {
+                *slot = Force::from_base(value.into_base());
             }
         }
     }
@@ -161,7 +264,7 @@ impl<'bc, T: RealField, const D: usize> DirichletConditions<'bc, T, D> {
     /// the output is the constrained part of the input, so those rows read
     /// `u_c = u_c` and the operator stays symmetric and positive definite on
     /// the whole space rather than only on the free subspace.
-    pub fn carry(&self, source: &[T], target: &mut [T]) {
+    pub fn carry<F: Copy>(&self, source: &[F], target: &mut [F]) {
         for condition in self.prescribed {
             let dof = condition.degree_of_freedom::<D>();
             if let Some(value) = source.get(dof)

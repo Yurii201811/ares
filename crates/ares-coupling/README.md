@@ -27,21 +27,23 @@ so the exported displacement follows that list and not mesh order. It also uses
 and `proteus-mat`.
 
 ```rust
-use aequitas::systems::si::quantities::{Dimensionless, Pressure};
-use ares::{DirichletConditions, PrescribedDisplacement, SimplexMesh};
+use aequitas::systems::si::quantities::{Dimensionless, Length, Pressure, Stress};
+use ares::{Component, DirichletConditions, NodeIndex, PrescribedDisplacement, SimplexMesh};
 use ares_coupling::{StructuralInterface, StructuralPartition};
 use ares_operator::ConstrainedStiffness;
 use athena_core::ConvergencePolicy;
 use harmonia::Partition as _;
 use proteus::IsotropicModuli;
 
-let nodes = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+let z = Length::from_base(0.0);
+let o = Length::from_base(1.0);
+let nodes = [[z, z], [o, z], [o, o], [z, o]];
 let cells = [[0, 1, 2], [0, 2, 3]];
 let clamped = [
-    PrescribedDisplacement::new(0, 0, 0.0),
-    PrescribedDisplacement::new(0, 1, 0.0),
-    PrescribedDisplacement::new(3, 0, 0.0),
-    PrescribedDisplacement::new(3, 1, 0.0),
+    PrescribedDisplacement::new(NodeIndex::new(0), Component::new(0), z),
+    PrescribedDisplacement::new(NodeIndex::new(0), Component::new(1), z),
+    PrescribedDisplacement::new(NodeIndex::new(3), Component::new(0), z),
+    PrescribedDisplacement::new(NodeIndex::new(3), Component::new(1), z),
 ];
 let mesh = SimplexMesh::try_new(&nodes, &cells).expect("valid mesh");
 let conditions = DirichletConditions::try_new(&clamped, mesh.node_count()).expect("valid");
@@ -58,8 +60,11 @@ let mut partition =
     StructuralPartition::try_new(mesh, operator, interface, policy).expect("workspace");
 
 // One facet, so the traction exchange is `[t_x, t_y]`: 1 MPa in +x.
-let mut state = vec![0.0; partition.state_dimension()];
-partition.solve_for_traction(&mut state, &[1.0e6, 0.0]).expect("the solve converges");
+let mut state = vec![Length::from_base(0.0); partition.state_dimension()];
+partition
+    .solve_for_traction(&mut state, &[Stress::from_base(1.0e6), Stress::from_base(0.0)])
+    .expect("the solve converges");
+let state: Vec<f64> = state.iter().copied().map(Length::into_base).collect();
 
 // The displacement exchange is node major, in interface order `[2, 1]`.
 let mut exported = vec![0.0; partition.output_dimension()];

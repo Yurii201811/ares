@@ -2,8 +2,17 @@
 //! hand-computed columns.
 
 use super::support::{lame, moduli, unit_tetrahedron, unit_triangle};
+use aequitas::systems::si::quantities::{Force, Length};
 use ares::{Simplex, stiffness_action};
 use eunomia::RealField;
+
+fn metres<const D: usize>(point: [f64; D]) -> [Length<f64>; D] {
+    point.map(Length::from_base)
+}
+
+fn lengths<T: Copy, const D: usize>(point: [T; D]) -> [Length<T>; D] {
+    point.map(Length::from_base)
+}
 
 // ---------------------------------------------------------------------------
 // Rigid-body null space
@@ -14,11 +23,15 @@ fn assert_translation_is_force_free<T: RealField>() {
         [T::from_f64(0.1), T::from_f64(0.2)],
         [T::from_f64(1.3), T::from_f64(0.1)],
         [T::from_f64(0.4), T::from_f64(1.9)],
-    ];
+    ]
+    .map(lengths);
     let element = Simplex::new(&nodes);
-    let shift = [T::from_f64(3.7), T::from_f64(-2.1)];
+    let shift = [
+        Length::from_base(T::from_f64(3.7)),
+        Length::from_base(T::from_f64(-2.1)),
+    ];
     let displacements = [shift, shift, shift];
-    let mut forces = [[T::from_f64(0.0); 2]; 3];
+    let mut forces = [[Force::from_base(T::from_f64(0.0)); 2]; 3];
 
     stiffness_action(
         &element,
@@ -31,7 +44,7 @@ fn assert_translation_is_force_free<T: RealField>() {
     for force in &forces {
         for component in force {
             assert!(
-                *component == T::from_f64(0.0),
+                *component.as_base() == T::from_f64(0.0),
                 "translation produced a nodal force"
             );
         }
@@ -52,12 +65,13 @@ fn infinitesimal_rotation_of_the_unit_triangle_is_force_free() {
     let nodes = unit_triangle();
     let element = Simplex::new(&nodes);
     let w = 0.42_f64;
-    let displacements = [
-        [-w * nodes[0][1], w * nodes[0][0]],
-        [-w * nodes[1][1], w * nodes[1][0]],
-        [-w * nodes[2][1], w * nodes[2][0]],
-    ];
-    let mut forces = [[0.0_f64; 2]; 3];
+    let displacements = nodes.map(|p| {
+        [
+            Length::from_base(-w * p[1].into_base()),
+            Length::from_base(w * p[0].into_base()),
+        ]
+    });
+    let mut forces = [[Force::from_base(0.0); 2]; 3];
     stiffness_action(
         &element,
         &moduli::<f64>(70e9, 0.33),
@@ -68,7 +82,11 @@ fn infinitesimal_rotation_of_the_unit_triangle_is_force_free() {
 
     for force in &forces {
         for component in force {
-            assert_eq!(*component, 0.0, "rotation produced a nodal force");
+            assert_eq!(
+                component.into_base(),
+                0.0,
+                "rotation produced a nodal force"
+            );
         }
     }
 }
@@ -77,9 +95,9 @@ fn infinitesimal_rotation_of_the_unit_triangle_is_force_free() {
 fn a_rigid_motion_of_a_tetrahedron_is_also_force_free() {
     let nodes = unit_tetrahedron();
     let element = Simplex::new(&nodes);
-    let shift = [1.5_f64, -0.25, 3.0];
+    let shift = [1.5_f64, -0.25, 3.0].map(Length::from_base);
     let displacements = [shift, shift, shift, shift];
-    let mut forces = [[0.0_f64; 3]; 4];
+    let mut forces = [[Force::from_base(0.0); 3]; 4];
     stiffness_action(
         &element,
         &moduli::<f64>(200e9, 0.3),
@@ -90,7 +108,7 @@ fn a_rigid_motion_of_a_tetrahedron_is_also_force_free() {
 
     for force in &forces {
         for component in force {
-            assert_eq!(*component, 0.0);
+            assert_eq!(component.into_base(), 0.0);
         }
     }
 }
@@ -105,10 +123,10 @@ fn nodal_forces_are_self_equilibrated() {
     // forces an element exerts must sum to zero for any displacement, rigid or
     // not. This follows from the shape gradients summing to zero, so it is a
     // second consumer of that identity.
-    let nodes = [[0.0_f64, 0.0], [2.0, 0.3], [0.5, 1.7]];
+    let nodes = [[0.0_f64, 0.0], [2.0, 0.3], [0.5, 1.7]].map(metres);
     let element = Simplex::new(&nodes);
-    let displacements = [[0.01_f64, -0.02], [0.03, 0.005], [-0.015, 0.02]];
-    let mut forces = [[0.0_f64; 2]; 3];
+    let displacements = [[0.01_f64, -0.02], [0.03, 0.005], [-0.015, 0.02]].map(metres);
+    let mut forces = [[Force::from_base(0.0); 2]; 3];
     stiffness_action(
         &element,
         &moduli::<f64>(200e9, 0.3),
@@ -118,10 +136,10 @@ fn nodal_forces_are_self_equilibrated() {
     .expect("valid element");
 
     for component in 0..2 {
-        let total: f64 = forces.iter().map(|f| f[component]).sum();
+        let total: f64 = forces.iter().map(|f| f[component].into_base()).sum();
         let scale = forces
             .iter()
-            .map(|f| f[component].abs())
+            .map(|f| f[component].into_base().abs())
             .fold(1.0_f64, f64::max);
         assert!(
             total.abs() <= scale * f64::EPSILON * 16.0,
@@ -137,8 +155,8 @@ fn the_stiffness_action_is_energetically_positive() {
     // energy when strained, which makes the global solve indefinite.
     let nodes = unit_triangle();
     let element = Simplex::new(&nodes);
-    let displacements = [[0.0_f64, 0.0], [0.01, 0.0], [0.0, 0.0]];
-    let mut forces = [[0.0_f64; 2]; 3];
+    let displacements = [[0.0_f64, 0.0], [0.01, 0.0], [0.0, 0.0]].map(metres);
+    let mut forces = [[Force::from_base(0.0); 2]; 3];
     stiffness_action(
         &element,
         &moduli::<f64>(200e9, 0.3),
@@ -150,7 +168,7 @@ fn the_stiffness_action_is_energetically_positive() {
     let energy: f64 = displacements
         .iter()
         .zip(forces.iter())
-        .map(|(u, f)| u[0] * f[0] + u[1] * f[1])
+        .map(|(u, f)| u[0].into_base() * f[0].into_base() + u[1].into_base() * f[1].into_base())
         .sum();
     assert!(
         energy > 0.0,
@@ -165,20 +183,25 @@ fn the_action_is_linear_in_displacement() {
     let nodes = unit_triangle();
     let element = Simplex::new(&nodes);
     let m = moduli::<f64>(200e9, 0.3);
-    let base = [[0.0_f64, 0.0], [0.002, 0.001], [-0.001, 0.003]];
+    let base = [[0.0_f64, 0.0], [0.002, 0.001], [-0.001, 0.003]].map(metres);
     let k = 3.5_f64;
-    let scaled = base.map(|u| [u[0] * k, u[1] * k]);
+    let scaled = base.map(|u| {
+        [
+            Length::from_base(u[0].into_base() * k),
+            Length::from_base(u[1].into_base() * k),
+        ]
+    });
 
-    let mut single = [[0.0_f64; 2]; 3];
-    let mut multiple = [[0.0_f64; 2]; 3];
+    let mut single = [[Force::from_base(0.0); 2]; 3];
+    let mut multiple = [[Force::from_base(0.0); 2]; 3];
     stiffness_action(&element, &m, &base, &mut single).expect("valid");
     stiffness_action(&element, &m, &scaled, &mut multiple).expect("valid");
 
     for (one, many) in single.iter().zip(multiple.iter()) {
         for component in 0..2 {
-            let expected = one[component] * k;
+            let expected = one[component].into_base() * k;
             let tolerance = expected.abs().max(1.0) * f64::EPSILON * 16.0;
-            assert!((many[component] - expected).abs() <= tolerance);
+            assert!((many[component].into_base() - expected).abs() <= tolerance);
         }
     }
 }
@@ -190,15 +213,15 @@ fn the_action_is_linear_in_displacement() {
 /// The stiffness column the action produces for a unit displacement at
 /// `(node, component)`.
 fn stiffness_column<const D: usize, const N: usize>(
-    nodes: &[[f64; D]; N],
+    nodes: &[[Length<f64>; D]; N],
     young: f64,
     poisson: f64,
     node: usize,
     component: usize,
 ) -> [[f64; D]; N] {
-    let mut displacements = [[0.0_f64; D]; N];
-    displacements[node][component] = 1.0;
-    let mut forces = [[0.0_f64; D]; N];
+    let mut displacements = [[Length::from_base(0.0); D]; N];
+    displacements[node][component] = Length::from_base(1.0);
+    let mut forces = [[Force::from_base(0.0); D]; N];
     stiffness_action(
         &Simplex::new(nodes),
         &moduli::<f64>(young, poisson),
@@ -206,10 +229,12 @@ fn stiffness_column<const D: usize, const N: usize>(
         &mut forces,
     )
     .expect("valid element");
-    forces
+    forces.map(|row| row.map(Force::into_base))
 }
 
-fn assert_winding_preserves_forces<const D: usize, const N: usize>(mut nodes: [[f64; D]; N]) {
+fn assert_winding_preserves_forces<const D: usize, const N: usize>(
+    mut nodes: [[Length<f64>; D]; N],
+) {
     // Displace the node at (1, 0, ...) along x. Its x force is u . K u
     // because that displacement is the only nonzero entry and equals one.
     let forward = stiffness_column(&nodes, 1.0, 0.25, 1, 0);
@@ -341,7 +366,7 @@ fn the_element_stiffness_is_symmetric() {
     // K = K^T across every column pair, which the three hand-computed columns
     // above check only where they overlap.
     let (young, poisson) = (200e9, 0.3);
-    let nodes = [[0.2_f64, 0.1], [1.7, 0.3], [0.4, 2.2]];
+    let nodes = [[0.2_f64, 0.1], [1.7, 0.3], [0.4, 2.2]].map(metres);
     let mut matrix = [[0.0_f64; 6]; 6];
     for node in 0..3 {
         for component in 0..2 {

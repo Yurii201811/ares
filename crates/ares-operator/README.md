@@ -21,7 +21,7 @@ one CI does not build by default. See
 
 ```toml
 [dependencies]
-ares-operator = "0.3.0"
+ares-operator = "0.4.0"
 ```
 
 The example solves a unit square of two triangles, held along `x = 0` and
@@ -29,22 +29,24 @@ pulled along `x = 1`. It also uses `ares` (`ares-solid`), `athena-core`,
 `athena-leto`, `leto`, `aequitas` and `proteus-mat`.
 
 ```rust
-use aequitas::systems::si::quantities::{Dimensionless, Pressure};
-use ares::{DirichletConditions, PrescribedDisplacement, SimplexMesh};
+use aequitas::systems::si::quantities::{Dimensionless, Force, Length, Pressure};
+use ares::{Component, DirichletConditions, NodeIndex, PrescribedDisplacement, SimplexMesh};
 use ares_operator::ConstrainedStiffness;
 use athena_core::{Cg, CgWorkspace, ConvergencePolicy, Identity};
 use athena_leto::LetoBackend;
 use leto::Array1;
 use proteus::IsotropicModuli;
 
-let nodes = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+let z = Length::from_base(0.0);
+let o = Length::from_base(1.0);
+let nodes = [[z, z], [o, z], [o, o], [z, o]];
 let cells = [[0, 1, 2], [0, 2, 3]];
 // Nodes 0 and 3 lie on `x = 0`; both of their components are held.
 let prescribed = [
-    PrescribedDisplacement::new(0, 0, 0.0),
-    PrescribedDisplacement::new(0, 1, 0.0),
-    PrescribedDisplacement::new(3, 0, 0.0),
-    PrescribedDisplacement::new(3, 1, 0.0),
+    PrescribedDisplacement::new(NodeIndex::new(0), Component::new(0), z),
+    PrescribedDisplacement::new(NodeIndex::new(0), Component::new(1), z),
+    PrescribedDisplacement::new(NodeIndex::new(3), Component::new(0), z),
+    PrescribedDisplacement::new(NodeIndex::new(3), Component::new(1), z),
 ];
 let mesh = SimplexMesh::try_new(&nodes, &cells).expect("valid mesh");
 let conditions = DirichletConditions::try_new(&prescribed, mesh.node_count()).expect("valid");
@@ -56,11 +58,12 @@ let moduli = IsotropicModuli::from_young_poisson(
 let operator = ConstrainedStiffness::new(mesh, moduli, conditions);
 
 // 1 MPa in +x on the unit edge between nodes 1 and 2, split evenly.
-let mut external = [0.0; 8];
-external[2] = 0.5e6;
-external[4] = 0.5e6;
-let mut load = [0.0; 8];
+let mut external = [Force::from_base(0.0); 8];
+external[2] = Force::from_base(0.5e6);
+external[4] = Force::from_base(0.5e6);
+let mut load = [Force::from_base(0.0); 8];
 operator.load(&external, &mut load).expect("one entry per degree of freedom");
+let load: Vec<f64> = load.iter().copied().map(Force::into_base).collect();
 
 let backend = LetoBackend::<f64>::default();
 let right_hand_side = Array1::from_shape_vec([8], load.to_vec()).expect("valid vector");

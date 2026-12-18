@@ -1,9 +1,11 @@
+use aequitas::systems::si::quantities::{Dimensionless, Force, Length};
 use eunomia::{NumericElement, RealField};
 use proteus::IsotropicModuli;
 
 use super::{DegenerateElement, Simplex, gradient::accumulate_gradient};
 use crate::constitutive::isotropic_hooke;
 use crate::kinematics::SmallStrain;
+use crate::measure::{self, dimensionless_row};
 
 /// Apply the element stiffness to nodal displacements: `f = K u`.
 ///
@@ -57,20 +59,35 @@ use crate::kinematics::SmallStrain;
 pub fn stiffness_action<T: RealField, const D: usize, const N: usize>(
     element: &Simplex<'_, T, D, N>,
     moduli: &IsotropicModuli<T>,
-    displacements: &[[T; D]; N],
-    forces: &mut [[T; D]; N],
+    displacements: &[[Length<T>; D]; N],
+    forces: &mut [[Force<T>; D]; N],
 ) -> Result<(), DegenerateElement> {
-    let shape_gradients = element.shape_gradients()?;
+    let shape_gradients = element.shape_gradients_base()?;
 
     // The differencing that makes a rigid translation exactly force-free
     // lives in `accumulate_gradient`, shared with the strain recovery so the
-    // two cannot drift apart.
-    let gradient = accumulate_gradient(&shape_gradients, displacements);
+    // two cannot drift apart. The kernel stays on base values; the typed
+    // strain is the same bits retagged.
+    let mut raw_displacements = [[<T as NumericElement>::ZERO; D]; N];
+    for (slot, row) in raw_displacements.iter_mut().zip(displacements.iter()) {
+        *slot = measure::bases(row);
+    }
+    let gradient = accumulate_gradient(&shape_gradients, &raw_displacements);
+    let mut typed_gradient = [[Dimensionless::from_base(<T as NumericElement>::ZERO); D]; D];
+    for (slot, row) in typed_gradient.iter_mut().zip(gradient.iter()) {
+        *slot = dimensionless_row(row);
+    }
 
-    let strain = SmallStrain::<T, D>::from_displacement_gradient(&gradient);
+    let strain = SmallStrain::<T, D>::from_displacement_gradient(&typed_gradient);
     let stress = isotropic_hooke(moduli, &strain);
-    let measure = element.signed_measure().abs();
-    let components = *stress.tensor().components();
+    let measure = element.signed_measure_base().abs();
+    let mut components = [[<T as NumericElement>::ZERO; D]; D];
+    for (slot, row) in components
+        .iter_mut()
+        .zip(stress.tensor().components().iter())
+    {
+        *slot = core::array::from_fn(|column| *row[column].as_base());
+    }
 
     // f_a = measure * sigma . grad N_a
     for (force, shape) in forces.iter_mut().zip(shape_gradients.iter()) {
@@ -79,7 +96,7 @@ pub fn stiffness_action<T: RealField, const D: usize, const N: usize>(
             for (j, shape_component) in shape.iter().enumerate() {
                 sum += components[i][j] * *shape_component;
             }
-            *entry = measure * sum;
+            *entry = Force::from_base(measure * sum);
         }
     }
     Ok(())

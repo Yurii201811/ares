@@ -1,6 +1,7 @@
 //! Structured fixtures and the solve harness shared by the oracles.
 
-use ares::{DirichletConditions, PrescribedDisplacement, SimplexMesh};
+use aequitas::systems::si::quantities::{Force, Length};
+use ares::{DirichletConditions, PrescribedDisplacement, Simplex, SimplexMesh};
 use ares_operator::ConstrainedStiffness;
 use athena_core::{Cg, CgWorkspace, ConvergencePolicy, Identity};
 use athena_leto::LetoBackend;
@@ -71,6 +72,19 @@ impl Grid {
         }
     }
 
+    /// Node coordinates as [`Length`].
+    pub fn length_nodes<T: RealField>(&self) -> Vec<[Length<T>; 2]> {
+        self.nodes
+            .iter()
+            .map(|point| {
+                [
+                    Length::from_base(T::from_f64(point[0])),
+                    Length::from_base(T::from_f64(point[1])),
+                ]
+            })
+            .collect()
+    }
+
     pub fn node_index(&self, column: usize, row: usize) -> usize {
         row * (self.columns + 1) + column
     }
@@ -118,10 +132,12 @@ pub fn solve<T: RealScalar + RealField + core::fmt::LowerExp>(
     let operator = ConstrainedStiffness::new(*mesh, material, conditions);
     let dofs = mesh.degrees_of_freedom();
 
-    let mut load = vec![<T as eunomia::NumericElement>::ZERO; dofs];
-    operator.load(external, &mut load).expect("well-shaped");
+    let external: Vec<Force<T>> = external.iter().copied().map(Force::from_base).collect();
+    let mut load = vec![Force::from_base(<T as eunomia::NumericElement>::ZERO); dofs];
+    operator.load(&external, &mut load).expect("well-shaped");
 
     let backend = LetoBackend::<T>::default();
+    let load: Vec<T> = load.iter().map(|value| *value.as_base()).collect();
     let right_hand_side = Array1::from_shape_vec([dofs], load).expect("valid vector");
     let mut solution = Array1::zeros([dofs]);
     let mut workspace = CgWorkspace::new(&backend, dofs).expect("workspace");
@@ -144,9 +160,14 @@ pub fn solve<T: RealScalar + RealField + core::fmt::LowerExp>(
         estimate,
     );
 
-    let threshold = operator
-        .residual_floor(solution.as_slice().expect("contiguous"))
-        .expect("well-shaped");
+    let displacement: Vec<Length<T>> = solution
+        .as_slice()
+        .expect("contiguous")
+        .iter()
+        .copied()
+        .map(Length::from_base)
+        .collect();
+    let threshold = operator.residual_floor(&displacement).expect("well-shaped");
     let policy = ConvergencePolicy::<T>::new(threshold, zero, SOLVE_BUDGET).expect("valid policy");
     converge(
         &operator,
@@ -215,11 +236,12 @@ where
 {
     let mut total = 0.0_f64;
     for connectivity in mesh.cells() {
-        let mut coordinates = [[<T as eunomia::NumericElement>::ZERO; 2]; 3];
-        for (slot, node) in coordinates.iter_mut().zip(connectivity.iter()) {
-            *slot = mesh.nodes()[*node];
-        }
-        let measure = f64::from(ares::Simplex::new(&coordinates).signed_measure());
+        let coordinates = [
+            mesh.nodes()[connectivity[0]],
+            mesh.nodes()[connectivity[1]],
+            mesh.nodes()[connectivity[2]],
+        ];
+        let measure = f64::from(Simplex::new(&coordinates).signed_measure().into_base());
         for component in 0..2 {
             let values: Vec<f64> = connectivity
                 .iter()

@@ -1,5 +1,6 @@
 //! The rounding floor of evaluating this operator's residual.
-use ares::Simplex;
+use aequitas::systems::si::quantities::Length;
+use ares::{CellContent, Dim, Simplex};
 use athena_leto::LetoBackendError;
 use eunomia::{FloatElement, NumericElement, RealField};
 
@@ -79,14 +80,19 @@ impl<T: RealField, const D: usize, const N: usize> ConstrainedStiffness<'_, T, D
     /// # Examples
     ///
     /// ```
-    /// use aequitas::systems::si::quantities::{Dimensionless, Pressure};
-    /// use ares::{DirichletConditions, PrescribedDisplacement, SimplexMesh};
+    /// use aequitas::systems::si::quantities::{Dimensionless, Length, Pressure};
+    /// use ares::{Component, DirichletConditions, NodeIndex, PrescribedDisplacement, SimplexMesh};
     /// use ares_operator::ConstrainedStiffness;
     /// use proteus::IsotropicModuli;
     ///
-    /// let nodes = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    /// let nodes = [
+    ///     [Length::from_base(0.0), Length::from_base(0.0)],
+    ///     [Length::from_base(1.0), Length::from_base(0.0)],
+    ///     [Length::from_base(1.0), Length::from_base(1.0)],
+    ///     [Length::from_base(0.0), Length::from_base(1.0)],
+    /// ];
     /// let cells = [[0, 1, 2], [0, 2, 3]];
-    /// let held = [PrescribedDisplacement::new(0, 0, 0.0), PrescribedDisplacement::new(0, 1, 0.0)];
+    /// let held = [PrescribedDisplacement::new(NodeIndex::new(0), Component::new(0), Length::from_base(0.0)), PrescribedDisplacement::new(NodeIndex::new(0), Component::new(1), Length::from_base(0.0))];
     /// let mesh = SimplexMesh::try_new(&nodes, &cells).expect("valid mesh");
     /// let conditions = DirichletConditions::try_new(&held, mesh.node_count()).expect("valid");
     /// let moduli = IsotropicModuli::from_young_poisson(
@@ -99,8 +105,8 @@ impl<T: RealField, const D: usize, const N: usize> ConstrainedStiffness<'_, T, D
     /// // A held entry is an identity row: it adds `|u_i|` to the norm that
     /// // `2 gamma_k` scales, with `k = N + 2 D + 9 + 2 = 18` as nodes 0 and 2
     /// // lie in both cells.
-    /// let mut displacement = [0.0; 8];
-    /// displacement[0] = -3.0;
+    /// let mut displacement = [Length::from_base(0.0); 8];
+    /// displacement[0] = Length::from_base(-3.0);
     /// let floor = operator.residual_floor(&displacement).expect("eight degrees of freedom");
     /// let unit_roundoff = f64::EPSILON / 2.0;
     /// let gamma = 18.0 * unit_roundoff / (1.0 - 18.0 * unit_roundoff);
@@ -117,7 +123,10 @@ impl<T: RealField, const D: usize, const N: usize> ConstrainedStiffness<'_, T, D
     /// Does not panic. The `expect` guards the invariant
     /// [`SimplexMesh::try_new`](ares::SimplexMesh::try_new) established by
     /// computing the shape gradients of every cell.
-    pub fn residual_floor(&self, displacement: &[T]) -> Result<T, LetoBackendError> {
+    pub fn residual_floor(&self, displacement: &[Length<T>]) -> Result<T, LetoBackendError>
+    where
+        Dim<D>: CellContent<T>,
+    {
         let mesh = self.mesh();
         let dofs = mesh.degrees_of_freedom();
         if displacement.len() != dofs {
@@ -133,8 +142,15 @@ impl<T: RealField, const D: usize, const N: usize> ConstrainedStiffness<'_, T, D
         let mu = self.moduli().shear_modulus().as_base().abs();
 
         // |P u|: the constrained entries enter the action as zero.
-        let mut magnitude: Vec<T> = displacement.iter().map(|value| value.abs()).collect();
-        self.conditions().project(&mut magnitude);
+        let mut magnitude_field: Vec<Length<T>> = displacement
+            .iter()
+            .map(|value| Length::from_base(value.as_base().abs()))
+            .collect();
+        self.conditions().project(&mut magnitude_field);
+        let magnitude: Vec<T> = magnitude_field
+            .iter()
+            .map(|value| *value.as_base())
+            .collect();
         let mut bound = vec![zero; dofs];
         let mut cells_at_node = vec![0_usize; mesh.node_count()];
         {
@@ -143,13 +159,20 @@ impl<T: RealField, const D: usize, const N: usize> ConstrainedStiffness<'_, T, D
             for connectivity in mesh.cells() {
                 let mut coordinates = [[zero; D]; N];
                 for (slot, node) in coordinates.iter_mut().zip(connectivity) {
-                    *slot = mesh.nodes()[*node];
+                    *slot = core::array::from_fn(|axis| *mesh.nodes()[*node][axis].as_base());
                 }
-                let element = Simplex::new(&coordinates);
-                let shape = element.shape_gradients().expect(
+                let typed: [[Length<T>; D]; N] = core::array::from_fn(|node| {
+                    core::array::from_fn(|axis| Length::from_base(coordinates[node][axis]))
+                });
+                let element = Simplex::new(&typed);
+                let shape_typed = element.shape_gradients().expect(
                     "invariant: try_new computed the shape gradients of every cell's coordinates",
                 );
-                let measure = element.signed_measure().abs();
+                let mut shape = [[zero; D]; N];
+                for (slot, row) in shape.iter_mut().zip(shape_typed.iter()) {
+                    *slot = core::array::from_fn(|axis| *row[axis].as_base());
+                }
+                let measure = <Dim<D> as CellContent<T>>::to_base(&element.signed_measure()).abs();
 
                 // |G|: node 0's difference is exactly zero, so it is skipped.
                 let reference = nodal[connectivity[0]];
@@ -192,11 +215,19 @@ impl<T: RealField, const D: usize, const N: usize> ConstrainedStiffness<'_, T, D
             }
         }
         // Constrained rows are identity rows, contributing u_i (squared below).
-        self.conditions().project(&mut bound);
-        self.conditions().carry(displacement, &mut bound);
-        let norm = bound
+        let mut bound_field: Vec<_> = bound
             .iter()
-            .fold(zero, |total, entry| total + *entry * *entry)
+            .map(|value| aequitas::systems::si::quantities::Force::from_base(*value))
+            .collect();
+        self.conditions().project(&mut bound_field);
+        self.conditions()
+            .carry_identity(displacement, &mut bound_field);
+        let norm = bound_field
+            .iter()
+            .fold(zero, |total, entry| {
+                let value = *entry.as_base();
+                total + value * value
+            })
             .sqrt();
 
         let busiest = cells_at_node.into_iter().max().unwrap_or(0);

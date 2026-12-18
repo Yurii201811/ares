@@ -8,10 +8,14 @@ resulting forces back to the nodes.
 
 ```rust
 # extern crate ares;
+# extern crate aequitas;
+use aequitas::systems::si::quantities::Length;
 use ares::SimplexMesh;
 
-// A unit square, split into two triangles.
-let nodes = [[0.0_f64, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+// A unit square, split into two triangles. Coordinates are lengths.
+let z = Length::from_base(0.0);
+let o = Length::from_base(1.0);
+let nodes = [[z, z], [o, z], [o, o], [z, o]];
 let cells = [[0, 1, 2], [0, 2, 3]];
 let mesh = SimplexMesh::try_new(&nodes, &cells).expect("a conforming mesh");
 assert_eq!(mesh.node_count(), 4);
@@ -49,11 +53,13 @@ is upstream because a constraint downstream demanded it.
 # extern crate ares;
 # extern crate aequitas;
 # extern crate proteus;
-use aequitas::systems::si::quantities::{Dimensionless, Pressure};
+use aequitas::systems::si::quantities::{Dimensionless, Force, Length, Pressure};
 use ares::SimplexMesh;
 use proteus::IsotropicModuli;
 
-let nodes = [[0.0_f64, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+let z = Length::from_base(0.0);
+let o = Length::from_base(1.0);
+let nodes = [[z, z], [o, z], [o, o], [z, o]];
 let cells = [[0, 1, 2], [0, 2, 3]];
 let mesh = SimplexMesh::try_new(&nodes, &cells).expect("a conforming mesh");
 let moduli = IsotropicModuli::from_young_poisson(
@@ -62,19 +68,19 @@ let moduli = IsotropicModuli::from_young_poisson(
 ).expect("admissible");
 
 // A rigid translation: every node moves by the same amount.
-let displacement = [0.5_f64, -0.25].repeat(4);
-let mut forces = [0.0_f64; 8];
+let displacement = [Length::from_base(0.5), Length::from_base(-0.25)].repeat(4);
+let mut forces = [Force::from_base(0.0); 8];
 mesh.internal_forces(&moduli, &displacement, &mut forces)
     .expect("well-shaped fields");
 
 // Exactly zero, not approximately: the differencing of chapter 5.
-assert!(forces.iter().all(|f| *f == 0.0));
+assert!(forces.iter().all(|force| *force.as_base() == 0.0));
 ```
 
 ## Why fields are flat and coordinates are not
 
-Node coordinates arrive as `&[[T; D]]`; displacement and force fields as flat
-`&[T]`. The asymmetry is deliberate.
+Node coordinates arrive as `&[[Length<T>; D]]`; displacements as flat
+`&[Length<T>]` and forces as `&[Force<T>]`. The asymmetry is deliberate.
 
 Geometry is built once and never leaves the crate. A field crosses the solver
 boundary on *every* Krylov iteration, and Athena's vector views are flat — so a
@@ -113,16 +119,26 @@ answer rather than a sample of one:
 # extern crate ares;
 # extern crate aequitas;
 # extern crate proteus;
-# use aequitas::systems::si::quantities::{Dimensionless, Pressure};
+# use aequitas::systems::si::quantities::{Dimensionless, Length, Pressure};
 # use ares::SimplexMesh;
 # use proteus::IsotropicModuli;
-# let nodes = [[0.0_f64, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+# let z = Length::from_base(0.0);
+# let o = Length::from_base(1.0);
+# let nodes = [[z, z], [o, z], [o, o], [z, o]];
 # let cells = [[0, 1, 2], [0, 2, 3]];
 # let mesh = SimplexMesh::try_new(&nodes, &cells).expect("mesh");
 # let moduli = IsotropicModuli::from_young_poisson(
 #     Pressure::from_base(200.0e9), Dimensionless::from_base(0.3)).expect("ok");
 // A uniform stretch: u_x = 1e-3 * x.
-let displacement: Vec<f64> = nodes.iter().flat_map(|p| [1.0e-3 * p[0], 0.0]).collect();
+let displacement: Vec<Length<f64>> = nodes
+    .iter()
+    .flat_map(|point| {
+        [
+            Length::from_base(1.0e-3 * *point[0].as_base()),
+            Length::from_base(0.0),
+        ]
+    })
+    .collect();
 for strain in mesh.cell_strains(&displacement).expect("well-shaped") {
     let stress = ares::isotropic_hooke(&moduli, &strain);
     assert!(*stress.mean_stress().as_base() > 0.0);

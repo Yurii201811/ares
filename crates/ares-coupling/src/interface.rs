@@ -1,3 +1,4 @@
+use aequitas::systems::si::quantities::{Energy, Length, Stress};
 use ares::{SimplexMesh, TractionFacet};
 use eunomia::{NumericElement, RealField};
 
@@ -161,7 +162,7 @@ impl<'mesh, const D: usize> StructuralInterface<'mesh, D> {
     /// [`input_dimension`](Self::input_dimension) long.
     pub fn read_traction<T: RealField>(
         &self,
-        traction: &[T],
+        traction: &[Stress<T>],
         out: &mut [TractionFacet<T, D>],
     ) -> Result<(), InvalidInterface> {
         if traction.len() != self.input_dimension() {
@@ -193,8 +194,8 @@ impl<'mesh, const D: usize> StructuralInterface<'mesh, D> {
     /// the wrong length.
     pub fn write_displacement<T: RealField>(
         &self,
-        state: &[T],
-        out: &mut [T],
+        state: &[Length<T>],
+        out: &mut [Length<T>],
     ) -> Result<(), InvalidInterface> {
         if out.len() != self.output_dimension() {
             return Err(InvalidInterface::MisshapedExchange {
@@ -237,9 +238,9 @@ impl<'mesh, const D: usize> StructuralInterface<'mesh, D> {
     pub fn interface_work<T: RealField, const N: usize>(
         &self,
         mesh: &SimplexMesh<'_, T, D, N>,
-        traction: &[T],
-        state: &[T],
-    ) -> Result<T, InvalidInterface> {
+        traction: &[Stress<T>],
+        state: &[Length<T>],
+    ) -> Result<Energy<T>, InvalidInterface> {
         if traction.len() != self.input_dimension() {
             return Err(InvalidInterface::MisshapedExchange {
                 expected: self.input_dimension(),
@@ -256,25 +257,25 @@ impl<'mesh, const D: usize> StructuralInterface<'mesh, D> {
 
         let mut work = <T as NumericElement>::ZERO;
         for (connectivity, value) in self.facets.iter().zip(per_facet.iter()) {
-            let mut coordinates = [[<T as NumericElement>::ZERO; D]; D];
+            let mut coordinates = [[Length::from_base(<T as NumericElement>::ZERO); D]; D];
             for (slot, node) in coordinates.iter_mut().zip(connectivity.iter()) {
                 *slot = mesh.nodes()[*node];
             }
-            let measure = ares::boundary::facet_measure(&coordinates);
+            let measure = ares::boundary::facet_measure_base(&coordinates);
 
             // The facet's mean displacement, which is what a constant traction
             // integrates against over a linear element.
             let mut mean = [<T as NumericElement>::ZERO; D];
             for node in connectivity {
                 for (slot, component) in mean.iter_mut().zip(nodal_state[*node].iter()) {
-                    *slot += *component;
+                    *slot += *component.as_base();
                 }
             }
             for (component, average) in value.iter().zip(mean.iter()) {
-                work += *component * *average * measure / divisor;
+                work += *component.as_base() * *average * measure / divisor;
             }
         }
-        Ok(work)
+        Ok(Energy::from_base(work))
     }
 }
 

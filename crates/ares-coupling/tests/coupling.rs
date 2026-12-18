@@ -33,6 +33,7 @@
 
 use std::{borrow::Cow, convert::Infallible};
 
+use aequitas::systems::si::quantities::{Length, Stress};
 use ares::{DirichletConditions, SimplexMesh, TractionFacet};
 use ares_coupling::{InvalidInterface, StructuralInterface, StructuralPartition};
 use ares_operator::ConstrainedStiffness;
@@ -74,7 +75,7 @@ fn couple(
     fixture: &Fixture,
     traction_per_facet: [f64; 2],
 ) -> (StructuralPartition<'_, f64, 2, 3>, Vec<f64>, Vec<f64>, f64) {
-    let mesh = SimplexMesh::try_new(&fixture.nodes, &fixture.cells).expect("valid mesh");
+    let mesh = SimplexMesh::try_new(&fixture.length_nodes, &fixture.cells).expect("valid mesh");
     let conditions =
         DirichletConditions::try_new(&fixture.clamped, mesh.node_count()).expect("valid");
     let operator = || ConstrainedStiffness::new(mesh, moduli(200e9, 0.3), conditions);
@@ -91,11 +92,11 @@ fn couple(
     let mut estimate = partition(
         ConvergencePolicy::new(0.0, ESTIMATE_TOLERANCE, SOLVE_BUDGET).expect("valid policy"),
     );
-    let mut traction = vec![0.0_f64; estimate.input_dimension()];
+    let mut traction = vec![Stress::from_base(0.0); estimate.input_dimension()];
     for slot in traction.as_chunks_mut::<2>().0 {
-        *slot = traction_per_facet;
+        *slot = traction_per_facet.map(Stress::from_base);
     }
-    let mut state = vec![0.0_f64; estimate.state_dimension()];
+    let mut state = vec![Length::from_base(0.0); estimate.state_dimension()];
     estimate
         .solve_for_traction(&mut state, &traction)
         .expect("the estimate solves");
@@ -106,6 +107,8 @@ fn couple(
     coupled
         .solve_for_traction(&mut state, &traction)
         .expect("the coupling step solves");
+    let state: Vec<f64> = state.into_iter().map(Length::into_base).collect();
+    let traction: Vec<f64> = traction.into_iter().map(Stress::into_base).collect();
     (coupled, state, traction, threshold)
 }
 
@@ -340,7 +343,7 @@ fn a_non_conforming_interface_is_rejected() {
     // node the interface does not carry is the non-conforming case, and it
     // must fail with a typed error rather than transfer silently.
     let fixture = Fixture::new(4, 2);
-    let mesh = SimplexMesh::try_new(&fixture.nodes, &fixture.cells).expect("valid mesh");
+    let mesh = SimplexMesh::try_new(&fixture.length_nodes, &fixture.cells).expect("valid mesh");
 
     let stray = vec![[fixture.interface_nodes[0], 0]];
     assert_eq!(
@@ -367,12 +370,16 @@ fn a_non_conforming_interface_is_rejected() {
 #[test]
 fn a_misshaped_exchange_is_rejected() {
     let fixture = Fixture::new(4, 2);
-    let mesh = SimplexMesh::try_new(&fixture.nodes, &fixture.cells).expect("valid mesh");
+    let mesh = SimplexMesh::try_new(&fixture.length_nodes, &fixture.cells).expect("valid mesh");
     let interface =
         StructuralInterface::try_new(&fixture.interface_nodes, &fixture.interface_facets, &mesh)
             .expect("conforming");
-    let mut facets = vec![TractionFacet::new([0_usize; 2], [0.0_f64; 2]); 2];
-    assert!(interface.read_traction(&[0.0; 3], &mut facets).is_err());
+    let mut facets = vec![TractionFacet::new([0_usize; 2], [Stress::from_base(0.0); 2]); 2];
+    assert!(
+        interface
+            .read_traction(&[Stress::from_base(0.0); 3], &mut facets)
+            .is_err()
+    );
 }
 
 #[test]
@@ -417,33 +424,43 @@ fn assert_a_point_interface_on_a_bar_exchanges_exactly<T: RealField>() {
     // A unit bar `[0, 1]` whose end node 1 carries the interface. In one
     // dimension a facet is the single node it touches, so the exchange is one
     // traction in and one displacement out.
-    let nodes = [[T::from_f64(0.0)], [T::from_f64(1.0)]];
+    let nodes = [
+        [Length::from_base(T::from_f64(0.0))],
+        [Length::from_base(T::from_f64(1.0))],
+    ];
     let mesh = SimplexMesh::try_new(&nodes, &[[0, 1]]).expect("invariant: the bar has length 1");
     let interface = StructuralInterface::try_new(&[1], &[[1]], &mesh)
         .expect("invariant: the facet names the interface node");
     assert_eq!(interface.input_dimension(), 1);
     assert_eq!(interface.output_dimension(), 1);
 
-    let traction = [T::from_f64(5.0)];
-    let mut facets = [TractionFacet::new([0_usize], [T::from_f64(0.0)])];
+    let traction = [Stress::from_base(T::from_f64(5.0))];
+    let mut facets = [TractionFacet::new(
+        [0_usize],
+        [Stress::from_base(T::from_f64(0.0))],
+    )];
     interface
         .read_traction(&traction, &mut facets)
         .expect("invariant: one facet carries one traction component");
     assert_eq!(facets, [TractionFacet::new([1], traction)]);
 
-    let state = [T::from_f64(0.0), T::from_f64(3.0)];
-    let mut exported = [T::from_f64(0.0)];
+    let state = [
+        Length::from_base(T::from_f64(0.0)),
+        Length::from_base(T::from_f64(3.0)),
+    ];
+    let mut exported = [Length::from_base(T::from_f64(0.0))];
     interface
         .write_displacement(&state, &mut exported)
         .expect("invariant: the state holds two 1-D nodes");
-    assert_eq!(exported, [T::from_f64(3.0)]);
+    assert_eq!(exported.map(Length::<T>::into_base), [T::from_f64(3.0)]);
 
     // A force of 5 on the end node moves through the displacement 3: the work
     // is 15, with facet measure 1 and the divisor `D = 1`.
     assert_eq!(
         interface
             .interface_work(&mesh, &traction, &state)
-            .expect("invariant: the traction has one facet"),
+            .expect("invariant: the traction has one facet")
+            .into_base(),
         T::from_f64(15.0)
     );
 }

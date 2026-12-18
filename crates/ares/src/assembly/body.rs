@@ -1,14 +1,18 @@
+use aequitas::systems::si::quantities::Force;
 use eunomia::{NumericElement, RealField};
 
 use super::{MisshapedField, SimplexMesh};
 use crate::element::Simplex;
+use crate::measure::{BodyForce, Dim};
 
 impl<T: RealField, const D: usize, const N: usize> SimplexMesh<'_, T, D, N> {
     /// Add the consistent nodal loads for a body force sampled at the nodes.
     ///
-    /// `body_force` is a force per unit volume in the flat nodal layout, and
-    /// `loads` is added to rather than assigned, so a body force composes with
-    /// tractions and with itself.
+    /// `body_force` is a force per unit cell content (per area in 2-D, per
+    /// volume in 3-D) in the flat nodal layout, and `loads` is a nodal
+    /// [`Force`]. The two slices have different types, so they cannot be
+    /// swapped. `loads` is added to rather than assigned, so a body force
+    /// composes with tractions and with itself.
     ///
     /// # The consistent load
     ///
@@ -53,7 +57,14 @@ impl<T: RealField, const D: usize, const N: usize> SimplexMesh<'_, T, D, N> {
     ///
     /// Returns [`MisshapedField`] when either buffer's length is not
     /// [`degrees_of_freedom`](SimplexMesh::degrees_of_freedom).
-    pub fn add_body_force(&self, body_force: &[T], loads: &mut [T]) -> Result<(), MisshapedField> {
+    pub fn add_body_force(
+        &self,
+        body_force: &[<Dim<D> as BodyForce<T>>::Density],
+        loads: &mut [Force<T>],
+    ) -> Result<(), MisshapedField>
+    where
+        Dim<D>: BodyForce<T>,
+    {
         let expected = self.degrees_of_freedom();
         if body_force.len() != expected {
             return Err(MisshapedField::Load {
@@ -80,12 +91,12 @@ impl<T: RealField, const D: usize, const N: usize> SimplexMesh<'_, T, D, N> {
         let (nodal_loads, _) = loads.as_chunks_mut::<D>();
         for connectivity in self.cells() {
             let coordinates = self.gather(connectivity);
-            let measure = Simplex::new(&coordinates).signed_measure();
+            let measure = Simplex::new(&coordinates).signed_measure_base();
 
             let mut total = [<T as NumericElement>::ZERO; D];
             for node in connectivity {
                 for (slot, component) in total.iter_mut().zip(nodal_force[*node].iter()) {
-                    *slot += *component;
+                    *slot += <Dim<D> as BodyForce<T>>::to_base(component);
                 }
             }
 
@@ -96,7 +107,9 @@ impl<T: RealField, const D: usize, const N: usize> SimplexMesh<'_, T, D, N> {
                     .zip(total.iter())
                     .zip(own.iter())
                 {
-                    *slot += measure * (*sum + *single) / divisor;
+                    let addition =
+                        measure * (*sum + <Dim<D> as BodyForce<T>>::to_base(single)) / divisor;
+                    *slot = Force::from_base(*slot.as_base() + addition);
                 }
             }
         }

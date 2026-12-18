@@ -1,7 +1,12 @@
 //! Mesh and field validation: every condition assembly refuses to run on.
 
 use super::support::{moduli, square_patch};
+use aequitas::systems::si::quantities::{Force, Length};
 use ares::{InvalidMesh, MisshapedField, SimplexMesh};
+
+fn metres<const D: usize>(point: [f64; D]) -> [Length<f64>; D] {
+    point.map(Length::from_base)
+}
 
 // ---------------------------------------------------------------------------
 // Mesh validation
@@ -26,7 +31,7 @@ fn an_out_of_range_node_index_is_rejected() {
 fn a_degenerate_cell_is_rejected() {
     // Three collinear nodes: no area, so no shape gradients. Left in the mesh
     // it would put infinities into every assembled force.
-    let nodes = [[0.0_f64, 0.0], [1.0, 0.0], [2.0, 0.0], [0.0, 1.0]];
+    let nodes = [[0.0_f64, 0.0], [1.0, 0.0], [2.0, 0.0], [0.0, 1.0]].map(metres);
     let cells = [[0, 1, 3], [0, 1, 2]];
     assert_eq!(
         SimplexMesh::try_new(&nodes, &cells).expect_err("the collinear cell has no area"),
@@ -38,7 +43,7 @@ fn a_degenerate_cell_is_rejected() {
 fn a_repeated_node_within_a_cell_is_rejected() {
     // Degenerate by a different route: the same node twice collapses the
     // element without any coordinate being unusual.
-    let nodes = [[0.0_f64, 0.0], [1.0, 0.0], [0.0, 1.0]];
+    let nodes = [[0.0_f64, 0.0], [1.0, 0.0], [0.0, 1.0]].map(metres);
     let cells = [[0, 1, 1]];
     assert_eq!(
         SimplexMesh::try_new(&nodes, &cells).expect_err("the repeated node collapses the cell"),
@@ -50,7 +55,7 @@ fn a_repeated_node_within_a_cell_is_rejected() {
 fn an_inverted_cell_is_rejected() {
     // The standalone stiffness action accepts either winding, but mesh
     // assembly relies on positive measures when integrating body forces.
-    let nodes = [[0.0_f64, 0.0], [1.0, 0.0], [0.0, 1.0]];
+    let nodes = [[0.0_f64, 0.0], [1.0, 0.0], [0.0, 1.0]].map(metres);
     let cells = [[0, 2, 1]];
     assert_eq!(
         SimplexMesh::try_new(&nodes, &cells).expect_err("the cell is wound clockwise"),
@@ -62,7 +67,7 @@ fn an_inverted_cell_is_rejected() {
 fn non_finite_coordinates_are_rejected() {
     // NaN passes both the sign tests, so it needs its own guard: without one
     // it reaches assembly and poisons every node the cell touches.
-    let nodes = [[0.0_f64, 0.0], [f64::NAN, 0.0], [0.0, 1.0]];
+    let nodes = [[0.0_f64, 0.0], [f64::NAN, 0.0], [0.0, 1.0]].map(metres);
     let cells = [[0, 1, 2]];
     assert_eq!(
         SimplexMesh::try_new(&nodes, &cells).expect_err("a NaN coordinate has no measure"),
@@ -72,7 +77,7 @@ fn non_finite_coordinates_are_rejected() {
 
 #[test]
 fn an_empty_mesh_is_rejected() {
-    let nodes: [[f64; 2]; 0] = [];
+    let nodes: [[Length<f64>; 2]; 0] = [];
     let cells = [[0, 1, 2]];
     assert_eq!(
         SimplexMesh::try_new(&nodes, &cells).expect_err("the mesh has no nodes"),
@@ -94,9 +99,9 @@ fn a_misshaped_field_is_rejected() {
     let m = moduli::<f64>(200e9, 0.3);
     assert_eq!(mesh.degrees_of_freedom(), 10);
 
-    let mut forces = [0.0_f64; 10];
+    let mut forces = [Force::from_base(0.0); 10];
     assert_eq!(
-        mesh.internal_forces(&m, &[0.0; 8], &mut forces)
+        mesh.internal_forces(&m, &[Length::from_base(0.0); 8], &mut forces)
             .expect_err("the displacement field is two entries short"),
         MisshapedField::Displacement {
             expected: 10,
@@ -104,9 +109,9 @@ fn a_misshaped_field_is_rejected() {
         }
     );
 
-    let mut short = [0.0_f64; 6];
+    let mut short = [Force::from_base(0.0); 6];
     assert_eq!(
-        mesh.internal_forces(&m, &[0.0; 10], &mut short)
+        mesh.internal_forces(&m, &[Length::from_base(0.0); 10], &mut short)
             .expect_err("the force field is four entries short"),
         MisshapedField::Force {
             expected: 10,

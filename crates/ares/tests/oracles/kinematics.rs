@@ -12,8 +12,13 @@
     reason = "exactness is the property under test, not an accident of it: the rigid-body oracles assert that an antisymmetric gradient yields identically zero, which an epsilon comparison could not distinguish from a measure that merely happens to be small. The remaining comparisons use integers and halves that are exactly representable. The one identity with genuine rounding, the trace-free deviator, carries a derived bound instead."
 )]
 
+use aequitas::systems::si::quantities::Dimensionless;
 use ares::{SmallStrain, SymmetricTensor};
 use eunomia::RealField;
+
+fn dl<T: Copy>(value: T) -> Dimensionless<T> {
+    Dimensionless::from_base(value)
+}
 
 // ---------------------------------------------------------------------------
 // Rigid-body motion produces exactly zero strain
@@ -21,10 +26,13 @@ use eunomia::RealField;
 
 fn assert_translation_is_strain_free<T: RealField>() {
     // A rigid translation has a zero displacement gradient.
-    let strain = SmallStrain::<T, 3>::from_displacement_gradient(&[[T::from_f64(0.0); 3]; 3]);
+    let strain = SmallStrain::<T, 3>::from_displacement_gradient(&[[dl(T::from_f64(0.0)); 3]; 3]);
     for row in strain.tensor().components() {
         for entry in row {
-            assert!(*entry == T::from_f64(0.0), "translation produced strain");
+            assert!(
+                entry.into_base() == T::from_f64(0.0),
+                "translation produced strain"
+            );
         }
     }
 }
@@ -34,22 +42,25 @@ fn assert_infinitesimal_rotation_is_strain_free<T: RealField>(w: f64) {
     let zero = T::from_f64(0.0);
     let omega = T::from_f64(w);
     let gradient = [
-        [zero, omega, -omega],
-        [-omega, zero, omega],
-        [omega, -omega, zero],
+        [dl(zero), dl(omega), dl(-omega)],
+        [dl(-omega), dl(zero), dl(omega)],
+        [dl(omega), dl(-omega), dl(zero)],
     ];
     let strain = SmallStrain::<T, 3>::from_displacement_gradient(&gradient);
 
     for row in strain.tensor().components() {
         for entry in row {
             assert!(
-                *entry == zero,
+                entry.into_base() == zero,
                 "rotation of {w} produced nonzero strain; a rigid motion must \
                  produce exactly zero, or the solver manufactures stress from it"
             );
         }
     }
-    assert!(strain.volumetric() == zero, "rotation changed volume");
+    assert!(
+        strain.volumetric().into_base() == zero,
+        "rotation changed volume"
+    );
 }
 
 #[test]
@@ -75,21 +86,21 @@ fn infinitesimal_rotation_produces_exactly_zero_strain() {
 #[test]
 fn strain_is_the_symmetric_part_of_the_gradient() {
     // A general gradient: eps_ij = (g_ij + g_ji) / 2.
-    let gradient = [[1.0_f64, 4.0, 6.0], [2.0, 3.0, 8.0], [0.0, 4.0, 5.0]];
+    let gradient = [[1.0_f64, 4.0, 6.0], [2.0, 3.0, 8.0], [0.0, 4.0, 5.0]].map(|row| row.map(dl));
     let strain = SmallStrain::<f64, 3>::from_displacement_gradient(&gradient);
     let components = strain.tensor().components();
 
-    assert_eq!(components[0][0], 1.0);
-    assert_eq!(components[1][1], 3.0);
-    assert_eq!(components[2][2], 5.0);
-    assert_eq!(components[0][1], 3.0); // (4 + 2) / 2
-    assert_eq!(components[0][2], 3.0); // (6 + 0) / 2
-    assert_eq!(components[1][2], 6.0); // (8 + 4) / 2
+    assert_eq!(components[0][0].into_base(), 1.0);
+    assert_eq!(components[1][1].into_base(), 3.0);
+    assert_eq!(components[2][2].into_base(), 5.0);
+    assert_eq!(components[0][1].into_base(), 3.0); // (4 + 2) / 2
+    assert_eq!(components[0][2].into_base(), 3.0); // (6 + 0) / 2
+    assert_eq!(components[1][2].into_base(), 6.0); // (8 + 4) / 2
 }
 
 #[test]
 fn strain_is_symmetric_by_construction() {
-    let gradient = [[1.0_f64, 4.0, 6.0], [2.0, 3.0, 8.0], [0.0, 4.0, 5.0]];
+    let gradient = [[1.0_f64, 4.0, 6.0], [2.0, 3.0, 8.0], [0.0, 4.0, 5.0]].map(|row| row.map(dl));
     let strain = SmallStrain::<f64, 3>::from_displacement_gradient(&gradient);
     let c = strain.tensor().components();
     for (i, row) in c.iter().enumerate() {
@@ -103,10 +114,10 @@ fn strain_is_symmetric_by_construction() {
 fn uniaxial_extension_has_the_expected_volumetric_strain() {
     // A pure stretch along x by e: tr(eps) = e to first order.
     let e = 1e-3_f64;
-    let mut gradient = [[0.0_f64; 3]; 3];
-    gradient[0][0] = e;
+    let mut gradient = [[dl(0.0_f64); 3]; 3];
+    gradient[0][0] = dl(e);
     let strain = SmallStrain::<f64, 3>::from_displacement_gradient(&gradient);
-    assert_eq!(strain.volumetric(), e);
+    assert_eq!(strain.volumetric().into_base(), e);
 }
 
 // ---------------------------------------------------------------------------
@@ -116,22 +127,22 @@ fn uniaxial_extension_has_the_expected_volumetric_strain() {
 #[test]
 fn the_deviator_is_trace_free() {
     // The defining property: removing the mean leaves no volumetric part.
-    let gradient = [[3.0_f64, 1.0, 0.0], [1.0, 6.0, 2.0], [0.0, 2.0, 9.0]];
+    let gradient = [[3.0_f64, 1.0, 0.0], [1.0, 6.0, 2.0], [0.0, 2.0, 9.0]].map(|row| row.map(dl));
     let strain = SmallStrain::<f64, 3>::from_displacement_gradient(&gradient);
     let deviator = strain.deviatoric();
     // tr = 18, mean = 6, so the diagonal becomes (-3, 0, 3) and sums to zero.
-    assert_eq!(deviator.trace(), 0.0);
+    assert_eq!(deviator.trace().into_base(), 0.0);
 }
 
 #[test]
 fn the_deviator_of_a_pure_dilation_vanishes() {
     // A pure volume change has no shape change.
     let e = 0.25_f64;
-    let gradient = [[e, 0.0, 0.0], [0.0, e, 0.0], [0.0, 0.0, e]];
+    let gradient = [[e, 0.0, 0.0], [0.0, e, 0.0], [0.0, 0.0, e]].map(|row| row.map(dl));
     let strain = SmallStrain::<f64, 3>::from_displacement_gradient(&gradient);
     for row in strain.deviatoric().components() {
         for entry in row {
-            assert_eq!(*entry, 0.0);
+            assert_eq!(entry.into_base(), 0.0);
         }
     }
 }
@@ -141,20 +152,22 @@ fn double_dot_pairs_every_component() {
     // A : B sums the elementwise product over both indices, off-diagonals
     // counted once per position rather than once per pair — the property a
     // Voigt representation gets wrong by a factor of two.
-    let a = SmallStrain::<f64, 2>::from_displacement_gradient(&[[1.0, 2.0], [2.0, 3.0]]);
-    let b = SmallStrain::<f64, 2>::from_displacement_gradient(&[[4.0, 5.0], [5.0, 6.0]]);
+    let a = SmallStrain::<f64, 2>::from_displacement_gradient(
+        &[[1.0, 2.0], [2.0, 3.0]].map(|row| row.map(dl)),
+    );
+    let b = SmallStrain::<f64, 2>::from_displacement_gradient(
+        &[[4.0, 5.0], [5.0, 6.0]].map(|row| row.map(dl)),
+    );
     // 1*4 + 2*5 + 2*5 + 3*6 = 4 + 10 + 10 + 18 = 42
-    assert_eq!(a.tensor().double_dot(b.tensor()), 42.0);
+    assert_eq!(a.tensor().double_dot(b.tensor()).into_base(), 42.0);
 }
 
 #[test]
 fn trace_sums_the_diagonal() {
-    let strain = SmallStrain::<f64, 3>::from_displacement_gradient(&[
-        [1.0, 0.0, 0.0],
-        [0.0, 2.0, 0.0],
-        [0.0, 0.0, 4.0],
-    ]);
-    assert_eq!(strain.tensor().trace(), 7.0);
+    let strain = SmallStrain::<f64, 3>::from_displacement_gradient(
+        &[[1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 4.0]].map(|row| row.map(dl)),
+    );
+    assert_eq!(strain.tensor().trace().into_base(), 7.0);
 }
 
 // ---------------------------------------------------------------------------
@@ -201,11 +214,11 @@ fn the_zero_tensor_is_zero_everywhere() {
 proptest::proptest! {
     #[test]
     fn any_antisymmetric_gradient_gives_exactly_zero_strain(w in -1e6_f64..1e6) {
-        let gradient = [[0.0, w], [-w, 0.0]];
+        let gradient = [[0.0, w], [-w, 0.0]].map(|row| row.map(dl));
         let strain = SmallStrain::<f64, 2>::from_displacement_gradient(&gradient);
         for row in strain.tensor().components() {
             for entry in row {
-                proptest::prop_assert_eq!(*entry, 0.0);
+                proptest::prop_assert_eq!(entry.into_base(), 0.0);
             }
         }
     }
@@ -215,7 +228,7 @@ proptest::proptest! {
         a in -1e3_f64..1e3, b in -1e3_f64..1e3,
         c in -1e3_f64..1e3, d in -1e3_f64..1e3,
     ) {
-        let strain = SmallStrain::<f64, 2>::from_displacement_gradient(&[[a, b], [c, d]]);
+        let strain = SmallStrain::<f64, 2>::from_displacement_gradient(&[[dl(a), dl(b)], [dl(c), dl(d)]]);
         let components = strain.tensor().components();
         proptest::prop_assert_eq!(components[0][1], components[1][0]);
     }
@@ -224,8 +237,8 @@ proptest::proptest! {
     fn the_deviator_is_always_trace_free(
         a in -1e3_f64..1e3, b in -1e3_f64..1e3, d in -1e3_f64..1e3,
     ) {
-        let strain = SmallStrain::<f64, 2>::from_displacement_gradient(&[[a, b], [b, d]]);
-        let trace = strain.deviatoric().trace();
+        let strain = SmallStrain::<f64, 2>::from_displacement_gradient(&[[dl(a), dl(b)], [dl(b), dl(d)]]);
+        let trace = strain.deviatoric().trace().into_base();
         // Removing the mean is two subtractions, so the residual is bounded by
         // the rounding of the trace itself rather than being exactly zero.
         let scale = a.abs().max(d.abs()).max(1.0);
@@ -237,8 +250,8 @@ proptest::proptest! {
         a in -1e3_f64..1e3, b in -1e3_f64..1e3, d in -1e3_f64..1e3,
         e in -1e3_f64..1e3, f in -1e3_f64..1e3, g in -1e3_f64..1e3,
     ) {
-        let x = SmallStrain::<f64, 2>::from_displacement_gradient(&[[a, b], [b, d]]);
-        let y = SmallStrain::<f64, 2>::from_displacement_gradient(&[[e, f], [f, g]]);
+        let x = SmallStrain::<f64, 2>::from_displacement_gradient(&[[dl(a), dl(b)], [dl(b), dl(d)]]);
+        let y = SmallStrain::<f64, 2>::from_displacement_gradient(&[[dl(e), dl(f)], [dl(f), dl(g)]]);
         proptest::prop_assert_eq!(
             x.tensor().double_dot(y.tensor()),
             y.tensor().double_dot(x.tensor())

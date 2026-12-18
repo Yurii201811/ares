@@ -9,7 +9,10 @@
 mod dirichlet;
 mod traction;
 
-pub use dirichlet::{DirichletConditions, InvalidConditions, PrescribedDisplacement};
+pub use dirichlet::{
+    Component, DirichletConditions, FieldZero, InvalidConditions, NodeIndex, PrescribedDisplacement,
+};
 pub use traction::{
     InvalidBoundary, MisshapedLoad, TractionBoundary, TractionFacet, facet_measure,
+    facet_measure_base,
 };
