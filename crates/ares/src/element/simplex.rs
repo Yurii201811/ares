@@ -101,7 +101,8 @@ impl<'nodes, T: RealField, const D: usize, const N: usize> Simplex<'nodes, T, D,
     ///
     /// `det(J) / D!`. The sign follows node ordering, so a negative measure
     /// means the element is inverted rather than merely small. The stiffness
-    /// kernel multiplies by the same base-unit value before it is tagged.
+    /// kernel multiplies by the absolute value of this base-unit scalar before
+    /// it is tagged.
     #[must_use]
     pub fn signed_measure(&self) -> <Dim<D> as CellContent<T>>::Measure
     where
@@ -112,9 +113,10 @@ impl<'nodes, T: RealField, const D: usize, const N: usize> Simplex<'nodes, T, D,
 
     /// Signed measure as a base-unit scalar.
     ///
-    /// The stiffness kernel multiplies by this value. Wrapping it per element
-    /// and unwrapping it again would be a per-element retag of one scalar; the
-    /// public [`signed_measure`](Self::signed_measure) is that retag.
+    /// The stiffness kernel multiplies by the absolute value of this scalar.
+    /// Wrapping it per element and unwrapping it again would be a per-element
+    /// retag of one scalar; the public [`signed_measure`](Self::signed_measure)
+    /// is that retag.
     #[must_use]
     pub(crate) fn signed_measure_base(self) -> T {
         let mut factorial = <T as NumericElement>::ONE;
